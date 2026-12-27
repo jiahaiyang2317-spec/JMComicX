@@ -123,6 +123,20 @@ internal class AppSettingsRepository(
         preferences.edit { putString("$AUTO_CHECK_IN_DATE_KEY:$accountId", todayDate()) }
     }
 
+    fun customAvatarFileName(): String? = preferences
+        .getString(CUSTOM_AVATAR_FILE_KEY, null)
+        ?.takeIf { it.isNotBlank() }
+
+    fun setCustomAvatarFileName(fileName: String?) {
+        preferences.edit {
+            if (fileName.isNullOrBlank()) {
+                remove(CUSTOM_AVATAR_FILE_KEY)
+            } else {
+                putString(CUSTOM_AVATAR_FILE_KEY, fileName)
+            }
+        }
+    }
+
     suspend fun clearImageCache() = withContext(Dispatchers.IO) {
         applicationContext.imageLoader.memoryCache?.clear()
         applicationContext.imageLoader.diskCache?.clear()
@@ -217,4 +231,5 @@ private const val LIQUID_GLASS_NAV_BAR_KEY = "liquid_glass_nav_bar"
 private const val FLOATING_NAV_BAR_STYLE_KEY = "floating_nav_bar_style"
 private const val FAVORITE_SORT_ORDER_KEY = "favorite_sort_order"
 private const val FAVORITE_SORT_DIRECTION_KEY = "favorite_sort_direction"
+private const val CUSTOM_AVATAR_FILE_KEY = "custom_avatar_file_name"
 private const val IMAGE_PROBE_TIMEOUT_SECONDS = 5L

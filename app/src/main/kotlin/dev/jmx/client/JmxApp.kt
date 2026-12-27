@@ -146,6 +146,9 @@ internal fun JmxApp(
     var favoriteSortDirection by remember(settingsRepository) {
         mutableStateOf(settingsRepository.favoriteSortDirection())
     }
+    var customAvatarFileName by remember(settingsRepository) {
+        mutableStateOf(settingsRepository.customAvatarFileName())
+    }
     val bookshelfRepository = remember(applicationContext) {
         BookshelfRepository(applicationContext)
     }
@@ -779,6 +782,11 @@ internal fun JmxApp(
                                             // release 下 albumUpdateRecords 恒为空，角标自然不显示。
                                             favoriteUpdateCount = albumUpdateRecords
                                                 .let { countPendingFavorites(it, albumFavoriteIds) },
+                                            customAvatarFileName = customAvatarFileName,
+                                            onCustomAvatarChanged = { fileName ->
+                                                customAvatarFileName = fileName
+                                                settingsRepository.setCustomAvatarFileName(fileName)
+                                            },
                                         )
                                         }
                                     }
@@ -969,7 +977,12 @@ internal fun JmxApp(
                                     onHistory = { openProtectedAccountPage(JmxRoute.HISTORY) },
                                     onDaily = { openProtectedAccountPage(JmxRoute.DAILY) },
                                     onAbout = { navigateAccount(JmxRoute.ABOUT) },
-                                            onDownloads = { navigateAccount(JmxRoute.DOWNLOADS) },
+                                    onDownloads = { navigateAccount(JmxRoute.DOWNLOADS) },
+                                    customAvatarFileName = customAvatarFileName,
+                                    onCustomAvatarChanged = { fileName ->
+                                        customAvatarFileName = fileName
+                                        settingsRepository.setCustomAvatarFileName(fileName)
+                                    },
                                 )
                                 JmxRoute.THIRD_PARTY -> ThirdPartyListScreen(innerPadding)
                                 JmxRoute.SETTINGS -> SettingsScreen(

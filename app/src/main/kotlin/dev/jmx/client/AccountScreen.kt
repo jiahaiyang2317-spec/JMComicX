@@ -1,5 +1,13 @@
 package dev.jmx.client
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,14 +24,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -32,9 +45,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.vector.ImageVector
 import coil3.compose.SubcomposeAsyncImage
 import coil3.compose.SubcomposeAsyncImageContent
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Badge
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -59,7 +78,6 @@ import top.yukonga.miuix.kmp.icon.extended.Tasks
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
-import androidx.compose.foundation.text.KeyboardOptions
 
 internal data class LoginUiFailure(
     val title: String,
@@ -80,12 +98,100 @@ internal fun AccountScreen(
     onAbout: () -> Unit,
     onDownloads: () -> Unit,
     favoriteUpdateCount: Int = 0,
+    customAvatarFileName: String? = null,
+    onCustomAvatarChanged: (String?) -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showAvatarActions by remember { mutableStateOf(false) }
+    var avatarUpdating by remember { mutableStateOf(false) }
+    val customAvatarFile = remember(context.filesDir, customAvatarFileName) {
+        customAvatarFileName
+            ?.takeIf { it.isNotBlank() && !it.contains('/') && !it.contains('\\') }
+            ?.let { File(context.filesDir, it) }
+            ?.takeIf { it.isFile && it.exists() }
+    }
+    val avatarPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri == null || avatarUpdating) return@rememberLauncherForActivityResult
+        avatarUpdating = true
+        scope.launch {
+            try {
+                val savedFileName = withContext(Dispatchers.IO) {
+                    saveCustomAvatar(context, uri)
+                }
+                onCustomAvatarChanged(savedFileName)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(context, "头像处理失败", Toast.LENGTH_SHORT).show()
+            } finally {
+                avatarUpdating = false
+            }
+        }
+    }
+    fun launchAvatarPicker() {
+        avatarPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+        )
+    }
     val avatarUrl = remember(profile?.avatar, imageHost) {
         resolveUserAvatarUrl(imageHost, profile?.avatar)
     }
     val levelName = remember(profile?.levelName) {
         profile?.levelName?.takeIf { it.isNotBlank() }
+    }
+    WindowDialog(
+        show = showAvatarActions,
+        title = "头像设置",
+        summary = "当前已使用本地自定义头像。",
+        onDismissRequest = { if (!avatarUpdating) showAvatarActions = false },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            TextButton(
+                text = "更换头像",
+                enabled = !avatarUpdating,
+                onClick = {
+                    showAvatarActions = false
+                    launchAvatarPicker()
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+            )
+            TextButton(
+                text = "恢复默认头像",
+                enabled = !avatarUpdating,
+                onClick = {
+                    showAvatarActions = false
+                    avatarUpdating = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                cleanupOldCustomAvatars(context.filesDir, keepFileName = null)
+                            }
+                            onCustomAvatarChanged(null)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "恢复默认头像失败", Toast.LENGTH_SHORT).show()
+                        } finally {
+                            avatarUpdating = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            TextButton(
+                text = "取消",
+                enabled = !avatarUpdating,
+                onClick = { showAvatarActions = false },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
     LazyColumn(
         modifier = Modifier
@@ -108,7 +214,19 @@ internal fun AccountScreen(
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AccountAvatar(url = avatarUrl, username = profile?.username ?: "未登录")
+                AccountAvatar(
+                    localFile = customAvatarFile,
+                    url = avatarUrl,
+                    username = profile?.username ?: "未登录",
+                    enabled = !avatarUpdating,
+                    onClick = {
+                        if (customAvatarFile == null) {
+                            launchAvatarPicker()
+                        } else {
+                            showAvatarActions = true
+                        }
+                    },
+                )
                 Spacer(modifier = Modifier.width(18.dp))
                 Column(
                     modifier = Modifier.weight(1f),
@@ -271,20 +389,31 @@ private fun FavoriteUpdateBadge(count: Int) {
 }
 
 @Composable
-private fun AccountAvatar(url: String?, username: String) {
+private fun AccountAvatar(
+    localFile: File?,
+    url: String?,
+    username: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val avatarModel: Any? = localFile ?: url
+    val actionHint = if (localFile != null) "更换或恢复默认头像" else "设置自定义头像"
     Box(
         modifier = Modifier
             .size(82.dp)
             .clip(CircleShape)
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh),
+            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = "$username 的头像，$actionHint" },
         contentAlignment = Alignment.Center,
     ) {
-        if (url == null) {
+        if (avatarModel == null) {
             AccountAvatarFallback()
         } else {
             SubcomposeAsyncImage(
-                model = url,
+                model = avatarModel,
                 contentDescription = "$username 的头像",
+                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 loading = { CircularProgressIndicator(size = 24.dp, strokeWidth = 3.dp) },
                 error = { AccountAvatarFallback() },
@@ -292,6 +421,52 @@ private fun AccountAvatar(url: String?, username: String) {
             )
         }
     }
+}
+
+private const val CUSTOM_AVATAR_MAX_DIMENSION = 512
+private const val CUSTOM_AVATAR_FILE_PREFIX = "custom_avatar_"
+private const val CUSTOM_AVATAR_FILE_SUFFIX = ".png"
+
+private fun saveCustomAvatar(context: Context, uri: Uri): String {
+    val source = ImageDecoder.createSource(context.contentResolver, uri)
+    val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val width = info.size.width
+        val height = info.size.height
+        val maxSide = maxOf(width, height)
+        if (maxSide > CUSTOM_AVATAR_MAX_DIMENSION) {
+            val scale = CUSTOM_AVATAR_MAX_DIMENSION.toFloat() / maxSide.toFloat()
+            val targetWidth = (width * scale).roundToInt().coerceAtLeast(1)
+            val targetHeight = (height * scale).roundToInt().coerceAtLeast(1)
+            decoder.setTargetSize(targetWidth, targetHeight)
+        }
+    }
+    val fileName = "$CUSTOM_AVATAR_FILE_PREFIX${System.currentTimeMillis()}$CUSTOM_AVATAR_FILE_SUFFIX"
+    val targetFile = File(context.filesDir, fileName)
+    try {
+        FileOutputStream(targetFile).use { stream ->
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                error("PNG 压缩失败")
+            }
+            stream.flush()
+        }
+    } catch (error: Throwable) {
+        targetFile.delete()
+        throw error
+    } finally {
+        bitmap.recycle()
+    }
+    cleanupOldCustomAvatars(context.filesDir, keepFileName = fileName)
+    return fileName
+}
+
+private fun cleanupOldCustomAvatars(filesDir: File, keepFileName: String? = null) {
+    filesDir.listFiles { file ->
+        file.isFile &&
+            file.name.startsWith(CUSTOM_AVATAR_FILE_PREFIX) &&
+            file.name.endsWith(CUSTOM_AVATAR_FILE_SUFFIX) &&
+            file.name != keepFileName
+    }?.forEach { stale -> stale.delete() }
 }
 
 @Composable
