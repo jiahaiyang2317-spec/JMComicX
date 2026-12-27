@@ -939,6 +939,7 @@ internal fun JmxApp(
                                     },
                                     title = route.title.takeIf { route == JmxRoute.FAVORITES },
                                     onBack = ::navigateAccountBack.takeIf { route == JmxRoute.FAVORITES },
+                                    canCreateFolder = route == JmxRoute.FAVORITES && accountProfile != null,
                                     topBarActions = {
                                         if (route == JmxRoute.FAVORITES && !favoriteSelection.selecting) {
                                             FavoriteSortAction(

@@ -46,6 +46,21 @@ class InteractionApi(
         }
     }
 
+    /** 新增收藏资料夹；复用 /favorite_folder 签名与表单编码，并校验业务 status。 */
+    suspend fun createFavoriteFolder(folderName: String): JmxResult<ActionResult> {
+        val trimmed = folderName.trim()
+        if (trimmed.isEmpty()) {
+            return JmxResult.Failure(JmxError.Schema("请输入资料夹名称", field = "folder_name"))
+        }
+        return when (val result = action(ApiRoute.FavoriteFolderAction) {
+            form("type", "add")
+            form("folder_name", trimmed)
+        }) {
+            is JmxResult.Failure -> result
+            is JmxResult.Success -> result.value.requireFavoriteSuccess()
+        }
+    }
+
     suspend fun albumComments(
         albumId: String,
         page: Int = 1,
@@ -112,5 +127,19 @@ class InteractionApi(
 }
 
 internal fun ActionResult.requireFavoriteSuccess(): JmxResult<ActionResult> =
-    if (status == "ok") JmxResult.Success(this)
+    if (status?.trim()?.equals("ok", ignoreCase = true) == true) JmxResult.Success(this)
     else JmxResult.Failure(JmxError.Schema(message ?: "收藏操作未得到服务端确认", field = "status"))
+
+fun ActionResult.createdFolderIdOrNull(): String? {
+    val candidates = listOf("folder_id", "folderId", "id", "FID", "fid")
+    for (key in candidates) {
+        val value = raw[key] ?: continue
+        val text = when (value) {
+            is Number -> value.toLong().takeIf { it > 0L }?.toString()
+            is String -> value.trim().toIntOrNull()?.takeIf { it > 0 }?.toString()
+            else -> null
+        }
+        if (text != null) return text
+    }
+    return null
+}

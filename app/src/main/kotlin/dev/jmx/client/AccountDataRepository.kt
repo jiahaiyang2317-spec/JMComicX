@@ -112,6 +112,46 @@ internal fun favoriteFolderChoices(folders: List<FavoriteFolder>): List<Favorite
 
 internal fun FavoriteFolder.displayName(): String = name?.takeIf { it.isNotBlank() } ?: "资料夹 $id"
 
+internal const val MAX_FAVORITE_FOLDER_NAME_LENGTH = 30
+internal const val RESERVED_FAVORITE_FOLDER_NAME = "全部"
+
+internal fun validateFavoriteFolderName(
+    rawName: String,
+    existingFolders: List<FavoriteFolder>,
+): String? {
+    val trimmed = rawName.trim()
+    return when {
+        trimmed.isEmpty() -> "请输入资料夹名称"
+        trimmed == RESERVED_FAVORITE_FOLDER_NAME -> "不能使用内置名称「$RESERVED_FAVORITE_FOLDER_NAME」"
+        trimmed.length > MAX_FAVORITE_FOLDER_NAME_LENGTH -> "资料夹名称不能超过 $MAX_FAVORITE_FOLDER_NAME_LENGTH 个字符"
+        existingFolders.any { it.displayName().trim().equals(trimmed, ignoreCase = true) } -> "资料夹「$trimmed」已存在"
+        else -> null
+    }
+}
+
+internal fun resolveCreatedFolderId(
+    beforeIds: Set<String>,
+    afterFolders: List<FavoriteFolder>,
+    returnedId: String?,
+    createdName: String,
+): String? {
+    val normalizedName = createdName.trim()
+    returnedId
+        ?.takeIf { id -> afterFolders.any { it.id == id } }
+        ?.let { return it }
+    afterFolders
+        .firstOrNull { it.id !in beforeIds }
+        ?.let { return it.id }
+    return afterFolders
+        .firstOrNull { it.displayName().trim().equals(normalizedName, ignoreCase = true) }
+        ?.id
+}
+
+internal fun formatFavoriteFolderError(error: JmxError): String = when (error) {
+    is JmxError.Schema -> error.message
+    else -> error.toUiMessage()
+}
+
 internal class AccountDataRepository(
     private val core: JmxCore,
     private val homeRepository: HomeRepository,
@@ -170,6 +210,19 @@ internal class AccountDataRepository(
         when (val result = loadCollection(AccountCollectionKind.FAVORITES, 1)) {
             is JmxResult.Failure -> result
             is JmxResult.Success -> JmxResult.Success(result.value.folders)
+        }
+
+    /** 新增收藏资料夹。不自动重放，避免超时后服务端已创建却重复提交。 */
+    suspend fun createFavoriteFolder(name: String): JmxResult<ActionResult> =
+        favoriteMutationMutex.withLock {
+            val identity = accountIdentity() ?: return@withLock accountChanged()
+            val trimmed = name.trim()
+            if (trimmed.isEmpty()) {
+                return@withLock JmxResult.Failure(JmxError.Schema("请输入资料夹名称", field = "folder_name"))
+            }
+            val result = core.interactionApi.createFavoriteFolder(trimmed)
+            if (accountIdentity() != identity) return@withLock accountChanged()
+            result
         }
 
     /**

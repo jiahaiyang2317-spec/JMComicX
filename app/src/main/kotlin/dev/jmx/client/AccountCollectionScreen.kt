@@ -323,6 +323,7 @@ internal fun AccountCollectionScreen(
     title: String? = null,
     onBack: (() -> Unit)? = null,
     topBarActions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
+    canCreateFolder: Boolean = false,
 ) {
     val ownSelection = remember(sessionRevision, repository) { FavoriteCollectionSelection() }
     val activeSelection = selection ?: ownSelection
@@ -335,12 +336,31 @@ internal fun AccountCollectionScreen(
     var foldersRetry by remember { mutableIntStateOf(0) }
     var contentRevision by remember(sessionRevision) { mutableIntStateOf(0) }
     var refreshAfterSelection by remember(repository, sessionRevision) { mutableStateOf(false) }
+    var showCreateFolderDialog by remember(repository, sessionRevision) { mutableStateOf(false) }
     // Keep the source FID, not its transient position in a refreshed folder array.
     var currentFolderId by remember(repository, sessionRevision) { mutableStateOf<String?>(null) }
     var restoringFolderPage by remember(repository, sessionRevision) { mutableStateOf(false) }
     val tabs = listOf("全部") + folders.map { it.displayName() }
     val pagerState = rememberPagerState { if (favorites) tabs.size else 1 }
     val hapticFeedback = LocalHapticFeedback.current
+
+    fun applyFreshFoldersOnly(freshFolders: List<FavoriteFolder>) {
+        val normalized = favoriteFolderChoices(freshFolders)
+        scope.launch {
+            val rememberedFolderId = currentFolderId
+            val freshIndex = normalized.indexOfFirst { it.id == rememberedFolderId }
+            restoringFolderPage = true
+            try {
+                folders = normalized
+                folderError = null
+                val targetPage = if (rememberedFolderId == null || freshIndex < 0) 0 else freshIndex + 1
+                pagerState.scrollToPage(targetPage)
+                currentFolderId = normalized.getOrNull(targetPage - 1)?.id
+            } finally {
+                restoringFolderPage = false
+            }
+        }
+    }
 
     LaunchedEffect(repository, sessionRevision, favorites, foldersRetry, contentRevision) {
         if (!favorites) return@LaunchedEffect
@@ -562,7 +582,7 @@ internal fun AccountCollectionScreen(
     }
 
     val pagerEnabled = favorites && !activeSelection.selecting && !activeSelection.busy &&
-        !activeSelection.showFolderPicker && !activeSelection.sortMenuExpanded && !restoringFolderPage
+        !activeSelection.showFolderPicker && !showCreateFolderDialog && !activeSelection.sortMenuExpanded && !restoringFolderPage
     val collectionContent: @Composable (PaddingValues) -> Unit = { pagePadding ->
         Box(
             modifier = Modifier.fillMaxSize()
@@ -604,6 +624,24 @@ internal fun AccountCollectionScreen(
             onConfirm = ::moveTo,
             busy = activeSelection.busy,
             error = activeSelection.error,
+            onFoldersUpdated = ::applyFreshFoldersOnly,
+            onFolderCreatedMessage = { message ->
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            },
+        )
+        CreateFavoriteFolderDialog(
+            show = favorites && canCreateFolder && showCreateFolderDialog,
+            repository = repository,
+            existingFolders = folders,
+            onDismiss = { showCreateFolderDialog = false },
+            onFoldersUpdated = ::applyFreshFoldersOnly,
+            onPartialSuccess = { message ->
+                folderError = message
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            },
+            onSuccessMessage = { message ->
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            },
         )
     }
     if (favorites) {
@@ -643,6 +681,18 @@ internal fun AccountCollectionScreen(
                                 },
                                 actions = {
                                     FavoriteSelectionAction(activeSelection, selecting = multiSelect)
+                                    if (!multiSelect && canCreateFolder) {
+                                        IconButton(
+                                            onClick = { showCreateFolderDialog = true },
+                                            enabled = !activeSelection.busy,
+                                        ) {
+                                            Icon(
+                                                imageVector = MiuixIcons.AddFolder,
+                                                contentDescription = "新建资料夹",
+                                                tint = MiuixTheme.colorScheme.onBackground,
+                                            )
+                                        }
+                                    }
                                     if (!multiSelect) topBarActions()
                                 },
                                 bottomContent = {
@@ -659,8 +709,8 @@ internal fun AccountCollectionScreen(
                         }
                         if (folderError != null) {
                             Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(text = "资料夹读取失败", modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
-                                TextButton(text = "重试", onClick = { foldersRetry++ }, enabled = !foldersLoading && !activeSelection.busy)
+                                Text(text = folderError ?: "资料夹读取失败", modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
+                                TextButton(text = if (folderError == PARTIAL_CREATE_REFRESH_ERROR) "刷新资料夹" else "重试", onClick = { foldersRetry++ }, enabled = !foldersLoading && !activeSelection.busy)
                             }
                         }
                         activeSelection.message?.let { message ->
