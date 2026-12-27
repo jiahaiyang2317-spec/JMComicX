@@ -60,8 +60,10 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.basic.Check
+import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
@@ -93,12 +95,15 @@ internal fun SettingsScreen(
     onScanComicUpdates: () -> Unit = {},
     onSimulateComicUpdates: () -> Unit = {},
     onClearComicUpdates: () -> Unit = {},
+    onBlockedTagsChanged: (Set<String>) -> Unit = {},
     backdrop: LayerBackdrop? = null,
 ) {
     var showClearConfirmation by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var clearMessage by remember { mutableStateOf<String?>(null) }
     var showEndpoints by remember { mutableStateOf(false) }
+    var showBlockedTags by remember { mutableStateOf(false) }
+    var blockedTags by remember(repository) { mutableStateOf(repository.blockedTags()) }
     var endpointSettings by remember(repository) { mutableStateOf(repository.endpointSnapshot()) }
     var cacheSize by remember { mutableStateOf<Long?>(null) }
     var cacheRefreshKey by remember { mutableIntStateOf(0) }
@@ -155,6 +160,11 @@ internal fun SettingsScreen(
                                 onContentLanguageChanged()
                             }
                         },
+                    )
+                    ArrowPreference(
+                        title = "雷区标签屏蔽",
+                        summary = if (blockedTags.isEmpty()) "未设置屏蔽词（仅过滤首页与搜索）" else "已屏蔽 ${blockedTags.size} 个词（仅过滤首页与搜索）",
+                        onClick = { showBlockedTags = true },
                     )
                     WindowDropdownPreference(
                         title = "顶栏模糊样式",
@@ -346,6 +356,140 @@ internal fun SettingsScreen(
         onImageHostChanged = onImageHostChanged,
         onEndpointSelectionChanged = { endpointSettings = repository.endpointSnapshot() },
     )
+    BlockedTagsDialog(
+        show = showBlockedTags,
+        tags = blockedTags,
+        onAddTag = { candidate ->
+            val (updated, added) = addBlockedTag(blockedTags, candidate)
+            if (added) {
+                blockedTags = updated
+                repository.setBlockedTags(updated)
+                onBlockedTagsChanged(updated)
+            }
+            added
+        },
+        onRemoveTag = { target ->
+            val updated = removeBlockedTag(blockedTags, target)
+            blockedTags = updated
+            repository.setBlockedTags(updated)
+            onBlockedTagsChanged(updated)
+        },
+        onDismiss = { showBlockedTags = false },
+    )
+}
+
+@Composable
+private fun BlockedTagsDialog(
+    show: Boolean,
+    tags: Set<String>,
+    onAddTag: (String) -> Boolean,
+    onRemoveTag: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var input by remember(show) { mutableStateOf("") }
+    var inputError by remember(show) { mutableStateOf<String?>(null) }
+
+    WindowDialog(
+        show = show,
+        title = "雷区标签屏蔽",
+        summary = "忽略大小写匹配标题、分类与标签；不影响「我的收藏」与「历史记录」。",
+        onDismissRequest = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextField(
+                    value = input,
+                    onValueChange = {
+                        input = it
+                        inputError = null
+                    },
+                    label = "输入屏蔽词",
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = "添加",
+                    onClick = {
+                        val trimmed = input.trim()
+                        when {
+                            trimmed.isEmpty() -> inputError = "请输入非空屏蔽词"
+                            !onAddTag(trimmed) -> inputError = "「$trimmed」已在屏蔽列表中"
+                            else -> {
+                                input = ""
+                                inputError = null
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
+            }
+            if (inputError != null) {
+                Text(
+                    text = inputError.orEmpty(),
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.error,
+                )
+            }
+            if (tags.isEmpty()) {
+                Text(
+                    text = "暂无屏蔽词，也可在漫画详情页长按标签快速添加。",
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    tags.forEach { tag ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = tag,
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { onRemoveTag(tag) },
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = MiuixIcons.Delete,
+                                        contentDescription = "删除屏蔽词 $tag",
+                                        tint = MiuixTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            TextButton(
+                text = "关闭",
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 }
 
 @Composable

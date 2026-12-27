@@ -47,6 +47,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -122,6 +123,7 @@ internal fun ComicSearchScreen(
     onDismiss: () -> Unit,
     onAlbumSelected: (HomeAlbum, Rect?) -> Unit,
     transitionProgress: () -> Float = { 1f },
+    blockedTags: Set<String> = emptySet(),
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -415,6 +417,7 @@ internal fun ComicSearchScreen(
                                 liftedAlbumId = liftedAlbumId,
                                 onLoadMore = ::loadMore,
                                 onAlbumSelected = { album, bounds -> openAlbum(album, bounds) },
+                                blockedTags = blockedTags,
                             )
                         }
                     }
@@ -768,6 +771,7 @@ private fun SearchResultGrid(
     onLoadMore: () -> Unit,
     onAlbumSelected: (HomeAlbum, Rect) -> Unit,
     gridState: LazyGridState,
+    blockedTags: Set<String> = emptySet(),
 ) {
     val footerKey = "search-footer"
     val footerVisible by remember(gridState) {
@@ -776,8 +780,38 @@ private fun SearchResultGrid(
         }
     }
     var loadMoreArmed by remember(content.generation) { mutableStateOf(true) }
+    val visibleAlbums = remember(content.albums, blockedTags) {
+        content.albums.filterBlockedAlbums(blockedTags)
+    }
+    var autoFillAttempts by remember(content.query, content.order, content.tagFilter, blockedTags) {
+        mutableIntStateOf(0)
+    }
     LaunchedEffect(footerVisible) {
         if (!footerVisible) loadMoreArmed = true
+    }
+    LaunchedEffect(
+        content.query,
+        content.nextPage,
+        visibleAlbums.size,
+        content.albums.size,
+        content.endReached,
+        content.isLoadingMore,
+        content.loadMoreError,
+        autoFillAttempts,
+    ) {
+        if (
+            shouldAutoFillBlockedPage(
+                visibleCount = visibleAlbums.size,
+                rawCount = content.albums.size,
+                endReached = content.endReached,
+                isLoadingMore = content.isLoadingMore,
+                hasError = content.loadMoreError != null,
+                autoFillAttempts = autoFillAttempts,
+            )
+        ) {
+            autoFillAttempts++
+            onLoadMore()
+        }
     }
     LazyVerticalGrid(
         columns = GridCells.Adaptive((108f * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)).dp),
@@ -787,7 +821,7 @@ private fun SearchResultGrid(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        items(items = content.albums, key = { it.id }) { album ->
+        items(items = visibleAlbums, key = { it.id }) { album ->
             AlbumItem(
                 album = album,
                 coverLifted = album.id == liftedAlbumId,
@@ -801,9 +835,11 @@ private fun SearchResultGrid(
                 content.loadMoreError,
                 content.endReached,
                 footerVisible,
+                visibleAlbums.size,
             ) {
                 if (
                     footerVisible &&
+                    visibleAlbums.isNotEmpty() &&
                     loadMoreArmed &&
                     !content.isLoadingMore &&
                     content.loadMoreError == null &&
@@ -822,8 +858,17 @@ private fun SearchResultGrid(
                 when {
                     content.isLoadingMore -> CircularProgressIndicator(size = 24.dp, strokeWidth = 3.dp)
                     content.loadMoreError != null -> TextButton(text = "加载失败，重试", onClick = onLoadMore)
+                    visibleAlbums.isEmpty() && !content.endReached -> TextButton(
+                        text = "本页内容已被屏蔽，点击加载更多",
+                        onClick = onLoadMore,
+                    )
+                    visibleAlbums.isEmpty() && content.endReached -> Text(
+                        text = "当前结果已被雷区屏蔽",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
                     content.endReached -> Text(
-                        text = if (content.browseLimited) "已达到本次浏览上限 · ${content.albums.size} 部" else "已加载 ${content.albums.size} 部漫画",
+                        text = if (content.browseLimited) "已达到本次浏览上限 · ${visibleAlbums.size} 部" else "已加载 ${visibleAlbums.size} 部漫画",
                         style = MiuixTheme.textStyles.footnote1,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
@@ -1018,6 +1063,7 @@ internal fun AlbumDetail.toHomeAlbum(imageHost: String): HomeAlbum {
         author = authors.joinToString(" / ").ifBlank { "未知作者" },
         coverUrl = dev.jmx.client.core.image.ImageUrl.albumCover(imageHost, id),
         imageHost = imageHost,
+        tags = tags,
     )
 }
 

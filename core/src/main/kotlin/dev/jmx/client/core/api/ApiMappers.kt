@@ -9,8 +9,27 @@ internal fun JsonObject.toAlbumSummary(): AlbumSummary {
         name = stringOrNull("name", "title"),
         author = stringOrNull("author", "authors") ?: stringListOrEmpty("author", "authors").firstOrNull(),
         imageCount = intOrNull("total_photo", "total_photos", "page_count", "images"),
-        image = stringOrNull("image", "cover", "photo", "thumb", "thumbnail")
+        image = stringOrNull("image", "cover", "photo", "thumb", "thumbnail"),
+        tags = stringListOrEmpty("tags"),
+        category = categoryLabelOrNull("category", "category_sub", "cat")
     )
+}
+
+private fun JsonObject.categoryLabelOrNull(vararg keys: String): String? {
+    for (key in keys) {
+        val element = get(key) ?: continue
+        when {
+            element.isJsonPrimitive -> {
+                val text = runCatching { element.asString }.getOrNull()?.trim().orEmpty()
+                if (text.isNotEmpty()) return text
+            }
+            element.isJsonObject -> {
+                val nested = element.asJsonObject.stringOrNull("title", "name")?.trim().orEmpty()
+                if (nested.isNotEmpty()) return nested
+            }
+        }
+    }
+    return null
 }
 
 internal fun JsonObject.toHomePromoteSection(): HomePromoteSection {

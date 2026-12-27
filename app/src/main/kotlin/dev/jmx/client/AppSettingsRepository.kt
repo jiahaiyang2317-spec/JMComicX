@@ -137,6 +137,20 @@ internal class AppSettingsRepository(
         }
     }
 
+    /** Always returns a fresh Set copy so callers never mutate SharedPreferences' cached instance. */
+    fun blockedTags(): Set<String> = LinkedHashSet(
+        preferences.getStringSet(BLOCKED_TAGS_KEY, emptySet()).orEmpty()
+            .map(String::trim)
+            .filter(String::isNotEmpty),
+    )
+
+    fun setBlockedTags(tags: Set<String>) {
+        val freshCopy = LinkedHashSet(
+            tags.map(String::trim).filter(String::isNotEmpty),
+        )
+        preferences.edit { putStringSet(BLOCKED_TAGS_KEY, freshCopy) }
+    }
+
     suspend fun clearImageCache() = withContext(Dispatchers.IO) {
         applicationContext.imageLoader.memoryCache?.clear()
         applicationContext.imageLoader.diskCache?.clear()
@@ -232,4 +246,5 @@ private const val FLOATING_NAV_BAR_STYLE_KEY = "floating_nav_bar_style"
 private const val FAVORITE_SORT_ORDER_KEY = "favorite_sort_order"
 private const val FAVORITE_SORT_DIRECTION_KEY = "favorite_sort_direction"
 private const val CUSTOM_AVATAR_FILE_KEY = "custom_avatar_file_name"
+private const val BLOCKED_TAGS_KEY = "blocked_tags"
 private const val IMAGE_PROBE_TIMEOUT_SECONDS = 5L

@@ -38,7 +38,9 @@ data class AlbumSummary(
     val name: String?,
     val author: String?,
     val imageCount: Int?,
-    val image: String? = null
+    val image: String? = null,
+    val tags: List<String> = emptyList(),
+    val category: String? = null
 )
 
 data class HomePromoteSection(

@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -34,7 +33,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
@@ -165,6 +163,9 @@ internal fun JmxApp(
     }
     var customAvatarFileName by remember(settingsRepository) {
         mutableStateOf(settingsRepository.customAvatarFileName())
+    }
+    var blockedTags by remember(settingsRepository) {
+        mutableStateOf(settingsRepository.blockedTags())
     }
     val bookshelfRepository = remember(applicationContext) {
         BookshelfRepository(applicationContext)
@@ -702,6 +703,7 @@ internal fun JmxApp(
                                                     homeRequestId++
                                                 }
                                             },
+                                            blockedTags = blockedTags,
                                         )
                                         }
                                     }
@@ -1034,6 +1036,7 @@ internal fun JmxApp(
                                     onTopBarBlurStyleChanged = { topBarBlurStyle = it },
                                     onLiquidGlassNavBarChanged = { liquidGlassNavBar = it },
                                     onFloatingNavBarStyleChanged = { floatingNavBarStyle = it },
+                                    onBlockedTagsChanged = { blockedTags = it },
                                     comicUpdateSummary = albumUpdateSummary,
                                     scanningComicUpdates = scanningAlbumUpdates,
                                     onScanComicUpdates = {
@@ -1110,6 +1113,7 @@ internal fun JmxApp(
                             )
                         }
                     },
+                    blockedTags = blockedTags,
                 )
             }
         }
@@ -1173,6 +1177,15 @@ internal fun JmxApp(
                         albumUpdateCenter.markSeen(albumId, chapterCount)
                     },
                     topBarBlurStyle = topBarBlurStyle,
+                    blockedTags = blockedTags,
+                    onAddBlockedTag = { tag ->
+                        val (updated, added) = addBlockedTag(blockedTags, tag)
+                        if (added) {
+                            blockedTags = updated
+                            settingsRepository.setBlockedTags(updated)
+                        }
+                        added
+                    },
                 )
             }
         }

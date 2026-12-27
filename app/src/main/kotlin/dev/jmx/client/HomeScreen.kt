@@ -109,6 +109,7 @@ internal fun HomeScreen(
     onRefresh: () -> Unit,
     onRetry: () -> Unit,
     pagerEnabled: Boolean = true,
+    blockedTags: Set<String> = emptySet(),
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         when (state) {
@@ -125,6 +126,7 @@ internal fun HomeScreen(
                 backdrop = backdrop,
                 topInset = innerPadding.calculateTopPadding(),
                 bottomInset = innerPadding.calculateBottomPadding(),
+                blockedTags = blockedTags,
             )
             is HomeUiState.Empty -> EmptyState(
                 title = "暂无推荐",
@@ -153,6 +155,7 @@ private fun HomeContent(
     backdrop: LayerBackdrop?,
     topInset: Dp,
     bottomInset: Dp,
+    blockedTags: Set<String>,
 ) {
     // 分页状态由调用方（JmxApp）持有：顶栏标签行与这里的 HorizontalPager 共用同一个
     // PagerState，标签的选中态与指示器位置直接来自分页器的实时进度。此前是"顶栏索引"与
@@ -184,6 +187,7 @@ private fun HomeContent(
                     liftedAlbumId = liftedAlbumId,
                     topInset = topInset,
                     bottomInset = bottomInset,
+                    blockedTags = blockedTags,
                 )
             }
         }
@@ -198,12 +202,42 @@ private fun HomeAlbumGrid(
     liftedAlbumId: String?,
     topInset: Dp,
     bottomInset: Dp,
+    blockedTags: Set<String>,
 ) {
     val gridState = rememberLazyGridState()
+    val visibleAlbums = remember(category.albums, blockedTags) {
+        category.albums.filterBlockedAlbums(blockedTags)
+    }
+    var autoFillAttempts by remember(category.id, blockedTags) { mutableIntStateOf(0) }
     val footerKey = remember(category.id) { "home-footer:${category.id}" }
     val footerVisible by remember(gridState, footerKey) {
         derivedStateOf {
             gridState.layoutInfo.visibleItemsInfo.any { item -> item.key == footerKey }
+        }
+    }
+
+    LaunchedEffect(
+        category.id,
+        category.nextPage,
+        visibleAlbums.size,
+        category.albums.size,
+        category.endReached,
+        category.isLoadingMore,
+        category.loadMoreError,
+        autoFillAttempts,
+    ) {
+        if (
+            shouldAutoFillBlockedPage(
+                visibleCount = visibleAlbums.size,
+                rawCount = category.albums.size,
+                endReached = category.endReached,
+                isLoadingMore = category.isLoadingMore,
+                hasError = category.loadMoreError != null,
+                autoFillAttempts = autoFillAttempts,
+            )
+        ) {
+            autoFillAttempts++
+            onLoadMore(category.id)
         }
     }
 
@@ -213,14 +247,14 @@ private fun HomeAlbumGrid(
         modifier = Modifier
             .fillMaxSize()
             .semantics {
-                contentDescription = "${category.title}漫画列表，共${category.albums.size}部"
+                contentDescription = "${category.title}漫画列表，共${visibleAlbums.size}部"
             },
         contentPadding = PaddingValues(start = 12.dp, top = topInset + 12.dp, end = 12.dp, bottom = 28.dp + bottomInset),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         items(
-            items = category.albums,
+            items = visibleAlbums,
             key = { it.id },
         ) { album ->
             AlbumItem(
@@ -232,6 +266,7 @@ private fun HomeAlbumGrid(
         item(key = footerKey, span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
             HomePaginationFooter(
                 category = category,
+                visibleCount = visibleAlbums.size,
                 visible = footerVisible,
                 onLoadMore = { onLoadMore(category.id) },
             )
@@ -242,6 +277,7 @@ private fun HomeAlbumGrid(
 @Composable
 private fun HomePaginationFooter(
     category: HomeCategory,
+    visibleCount: Int,
     visible: Boolean,
     onLoadMore: () -> Unit,
 ) {
@@ -259,6 +295,7 @@ private fun HomePaginationFooter(
     ) {
         if (
             visible &&
+            visibleCount > 0 &&
             loadMoreArmed &&
             !category.isLoadingMore &&
             category.loadMoreError == null &&
@@ -277,6 +314,15 @@ private fun HomePaginationFooter(
         when {
             category.isLoadingMore -> CircularProgressIndicator(size = 24.dp, strokeWidth = 3.dp)
             category.loadMoreError != null -> TextButton(text = "加载失败，重试", onClick = onLoadMore)
+            visibleCount == 0 && !category.endReached -> TextButton(
+                text = "本页内容已被屏蔽，点击加载更多",
+                onClick = onLoadMore,
+            )
+            visibleCount == 0 && category.endReached -> Text(
+                text = "当前分类内容已被屏蔽",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
             category.endReached -> Text(
                 text = "已经到底了",
                 style = MiuixTheme.textStyles.footnote1,
@@ -719,6 +765,8 @@ internal data class HomeAlbum(
     val author: String,
     val coverUrl: String,
     val imageHost: String,
+    val tags: List<String> = emptyList(),
+    val category: String? = null,
 )
 
 internal fun AlbumSummary.toHomeAlbum(imageHost: String): HomeAlbum {
@@ -732,6 +780,8 @@ internal fun AlbumSummary.toHomeAlbum(imageHost: String): HomeAlbum {
             albumId = id,
             rawImage = image,
         ),
+        tags = tags,
+        category = category,
     )
 }
 

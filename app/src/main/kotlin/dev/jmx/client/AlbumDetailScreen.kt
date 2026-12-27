@@ -167,6 +167,8 @@ internal fun AlbumDetailTransitionHost(
     offlineManifest: ReaderOfflineManifest? = null,
     onDownload: (HomeAlbum, AlbumDetail, Set<String>) -> Unit,
     topBarBlurStyle: TopBarBlurStyle = TopBarBlurStyle.GAUSSIAN,
+    blockedTags: Set<String> = emptySet(),
+    onAddBlockedTag: (String) -> Boolean = { false },
 ) {
     val transitionProgress = remember(request.album.id) { Animatable(0f) }
     val coroutineScope = rememberCoroutineScope()
@@ -261,6 +263,8 @@ internal fun AlbumDetailTransitionHost(
             offlineManifest = offlineManifest,
             onDownload = onDownload,
             topBarBlurStyle = topBarBlurStyle,
+            blockedTags = blockedTags,
+            onAddBlockedTag = onAddBlockedTag,
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2f)
@@ -327,6 +331,8 @@ private fun AlbumDetailScreen(
     offlineManifest: ReaderOfflineManifest? = null,
     onDownload: (HomeAlbum, AlbumDetail, Set<String>) -> Unit,
     topBarBlurStyle: TopBarBlurStyle = TopBarBlurStyle.GAUSSIAN,
+    blockedTags: Set<String> = emptySet(),
+    onAddBlockedTag: (String) -> Boolean = { false },
     modifier: Modifier = Modifier,
 ) {
     var state by remember(album.id) { mutableStateOf<AlbumDetailUiState>(AlbumDetailUiState.Loading) }
@@ -338,6 +344,7 @@ private fun AlbumDetailScreen(
     var showCommentComposer by rememberSaveable(album.id) { mutableStateOf(false) }
     var replyCommentId by rememberSaveable(album.id) { mutableStateOf<String?>(null) }
     var replyCommentUsername by rememberSaveable(album.id) { mutableStateOf<String?>(null) }
+    var pendingBlockTag by remember(album.id) { mutableStateOf<String?>(null) }
     var inBookshelf by remember(album.id, bookshelfRepository) {
         mutableStateOf(bookshelfRepository.contains(album.id))
     }
@@ -754,12 +761,55 @@ private fun AlbumDetailScreen(
             inBookshelf = inBookshelf,
             onBookshelf = ::toggleBookshelf,
             onSearchRequested = onSearchRequested,
+            onTagLongClick = { tag ->
+                if (containsBlockedTag(blockedTags, tag)) {
+                    Toast.makeText(applicationContext, "已在屏蔽列表中", Toast.LENGTH_SHORT).show()
+                } else {
+                    pendingBlockTag = tag
+                }
+            },
             pendingAction = pendingAction,
             onRetry = {
                 state = AlbumDetailUiState.Loading
                 retryKey++
             },
         )
+    }
+
+    val tagToBlock = pendingBlockTag
+    WindowDialog(
+        show = tagToBlock != null,
+        title = "雷区标签屏蔽",
+        summary = if (tagToBlock != null) "将「$tagToBlock」加入雷区屏蔽？" else null,
+        onDismissRequest = { pendingBlockTag = null },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TextButton(
+                text = "取消",
+                onClick = { pendingBlockTag = null },
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                text = "确认屏蔽",
+                onClick = {
+                    val target = pendingBlockTag
+                    pendingBlockTag = null
+                    if (target != null) {
+                        val added = onAddBlockedTag(target)
+                        Toast.makeText(
+                            applicationContext,
+                            if (added) "已屏蔽「$target」" else "已在屏蔽列表中",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+            )
+        }
     }
 
     FavoriteFolderPicker(
@@ -898,6 +948,7 @@ private fun DetailBody(
     inBookshelf: Boolean,
     onBookshelf: () -> Unit,
     onSearchRequested: (String) -> Unit,
+    onTagLongClick: (String) -> Unit = {},
     pendingAction: DetailAccountAction?,
     onRetry: () -> Unit,
 ) {
@@ -1010,6 +1061,7 @@ private fun DetailBody(
                 detail = detail,
                 pageSummary = pageSummary,
                 onSearchRequested = onSearchRequested,
+                onTagLongClick = onTagLongClick,
             )
             selectedTab == DETAIL_CATALOG_TAB && detail != null -> catalogItems(chapters, onChapterSelected)
             selectedTab == DETAIL_COMMENTS_TAB -> commentsItems(
@@ -1479,6 +1531,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.detailInfoItems(
     detail: AlbumDetail,
     pageSummary: AlbumPageSummary,
     onSearchRequested: (String) -> Unit,
+    onTagLongClick: (String) -> Unit = {},
 ) {
     item(key = "description") {
         DetailSection(title = "漫画介绍") {
@@ -1508,6 +1561,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.detailInfoItems(
                 title = "标签",
                 values = detail.tags,
                 onValueClick = onSearchRequested,
+                onValueLongClick = onTagLongClick,
             )
         }
     }
@@ -1661,12 +1715,13 @@ private fun DetailSection(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun DetailLabels(
     title: String,
     values: List<String>,
     onValueClick: ((String) -> Unit)? = null,
+    onValueLongClick: ((String) -> Unit)? = null,
 ) {
     DetailSection(title = title) {
         FlowRow(
@@ -1674,19 +1729,40 @@ private fun DetailLabels(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             values.distinct().forEach { value ->
-                Surface(
-                    onClick = { onValueClick?.invoke(value) },
-                    enabled = onValueClick != null,
-                    shape = RoundedCornerShape(8.dp),
-                    color = MiuixTheme.colorScheme.primaryContainer,
-                ) {
-                    Text(
-                        text = value,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        style = MiuixTheme.textStyles.footnote1,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MiuixTheme.colorScheme.onPrimaryContainer,
-                    )
+                if (onValueLongClick != null) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .combinedClickable(
+                                onClick = { onValueClick?.invoke(value) },
+                                onLongClick = { onValueLongClick(value) },
+                            ),
+                        shape = RoundedCornerShape(8.dp),
+                        color = MiuixTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            text = value,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            style = MiuixTheme.textStyles.footnote1,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MiuixTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                } else {
+                    Surface(
+                        onClick = { onValueClick?.invoke(value) },
+                        enabled = onValueClick != null,
+                        shape = RoundedCornerShape(8.dp),
+                        color = MiuixTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            text = value,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            style = MiuixTheme.textStyles.footnote1,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MiuixTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
                 }
             }
         }
