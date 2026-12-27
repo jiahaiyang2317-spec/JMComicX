@@ -133,6 +133,7 @@ import dev.jmx.client.core.runtime.publicRead
 import dev.jmx.client.core.runtime.JmxCore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
@@ -1870,29 +1871,33 @@ internal class ComicReaderRepository(
      */
     suspend fun warmUpChapter(chapterId: String, imageHostHint: String?, viewportWidthPx: Int) {
         val content = prepareChapter(chapterId, imageHostHint) ?: return
-        content.pages.take(CHAPTER_WARMUP_PAGES).forEach { page ->
-            try {
-                ImageWorkBudgets.prefetch.withPermit {
-                    imageLoader.execute(
-                        buildReaderImageRequest(
-                            context = applicationContext,
-                            page = page,
-                            retryKey = 0,
-                            viewportWidthPx = viewportWidthPx,
-                        ),
-                    )
+        coroutineScope {
+            content.pages.take(CHAPTER_WARMUP_PAGES).forEach { page ->
+                launch {
+                    try {
+                        ImageWorkBudgets.prefetch.withPermit {
+                            imageLoader.execute(
+                                buildReaderImageRequest(
+                                    context = applicationContext,
+                                    page = page,
+                                    retryKey = 0,
+                                    viewportWidthPx = viewportWidthPx,
+                                ),
+                            )
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        // 单页预热失败不影响其余页面预热。
+                    }
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                return
             }
         }
     }
 
     private companion object {
         const val CHAPTER_CACHE_ENTRIES = 3
-        const val CHAPTER_WARMUP_PAGES = 2
+        const val CHAPTER_WARMUP_PAGES = 3
     }
 }
 
@@ -2717,7 +2722,7 @@ private const val READER_VELOCITY_SMOOTHING = 0.35f
 private const val READER_MAX_TRACKED_VELOCITY = 20f
 
 /** 距章首/章末几页开始预热相邻的一话。 */
-private const val READER_CHAPTER_WARMUP_DISTANCE = 2
+private const val READER_CHAPTER_WARMUP_DISTANCE = 4
 
 /**
  * 持续阅读：越过这段位移就算"要换章"。

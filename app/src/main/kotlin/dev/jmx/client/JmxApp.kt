@@ -326,6 +326,7 @@ internal fun JmxApp(
 
     LaunchedEffect(
         accountProfile?.id,
+        accountProfile?.username,
         autoCheckIn,
         accountSessionRestored,
         foregroundRevision,
@@ -333,16 +334,31 @@ internal fun JmxApp(
         settingsRepository,
     ) {
         val profile = accountProfile
-        if (profile == null || !autoCheckIn || !accountSessionRestored) return@LaunchedEffect
+        if (profile == null || profile.id == null || !autoCheckIn || !accountSessionRestored) return@LaunchedEffect
         val checkInAccountId = "${profile.id}:${profile.username}"
         if (settingsRepository.autoCheckInCompletedToday(checkInAccountId)) return@LaunchedEffect
-        when (accountDataRepository.autoCheckIn(profile)) {
-            AutoCheckInResult.COMPLETED, AutoCheckInResult.ALREADY_SIGNED -> {
-                if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
-                    settingsRepository.markAutoCheckInCompleted(checkInAccountId)
+        val retryDelaysMillis = listOf(0L, 2_500L, 6_000L)
+        for (waitMillis in retryDelaysMillis) {
+            if (waitMillis > 0L) delay(waitMillis)
+            if (accountProfile?.id != profile.id || accountProfile?.username != profile.username) return@LaunchedEffect
+            if (settingsRepository.autoCheckInCompletedToday(checkInAccountId)) return@LaunchedEffect
+            when (accountDataRepository.autoCheckIn(profile)) {
+                AutoCheckInResult.COMPLETED -> {
+                    if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
+                        settingsRepository.markAutoCheckInCompleted(checkInAccountId)
+                        Toast.makeText(context, "已自动完成今日签到", Toast.LENGTH_SHORT).show()
+                    }
+                    return@LaunchedEffect
                 }
+                AutoCheckInResult.ALREADY_SIGNED -> {
+                    if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
+                        settingsRepository.markAutoCheckInCompleted(checkInAccountId)
+                    }
+                    return@LaunchedEffect
+                }
+                AutoCheckInResult.NO_ACTIVE_EVENT -> return@LaunchedEffect
+                AutoCheckInResult.FAILED -> Unit
             }
-            AutoCheckInResult.NO_ACTIVE_EVENT, AutoCheckInResult.FAILED -> Unit
         }
     }
 

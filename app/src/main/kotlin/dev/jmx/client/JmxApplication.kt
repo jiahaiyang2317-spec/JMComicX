@@ -61,13 +61,13 @@ internal const val IMAGE_CACHE_DIRECTORY = "image_cache"
 
 /**
  * 磁盘缓存上限。漫画一话就是几十到上百张图，96MB 大约只装得下两三话，
- * 回头重看时几乎必然重新下载。放到 256MB 后常读的几话能真正留在本地；
+ * 回头重看时几乎必然重新下载。放到 512MB 后常读的更多话数能留在本地；
  * 它在 cacheDir 下，磁盘吃紧时系统可回收，不会长期占着用户空间。
  */
-internal const val IMAGE_DISK_CACHE_MAX_BYTES = 256L * 1024L * 1024L
+internal const val IMAGE_DISK_CACHE_MAX_BYTES = 512L * 1024L * 1024L
 
 /**
  * 内存缓存占可用堆的比例。阅读器连续翻页时前后若干页都应常驻，
- * 0.18 在长图章节里会频繁把刚翻过的页挤出去（回翻一页就要重新解码）。
+ * 提到 0.30 可进一步减少回翻时的重复解码。
  */
-internal const val IMAGE_MEMORY_CACHE_PERCENT = 0.25
+internal const val IMAGE_MEMORY_CACHE_PERCENT = 0.30

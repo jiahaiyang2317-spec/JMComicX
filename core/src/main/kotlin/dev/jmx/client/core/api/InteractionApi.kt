@@ -72,18 +72,21 @@ class InteractionApi(
     suspend fun commentAlbum(
         albumId: String,
         content: String,
-        status: String,
+        status: String? = null,
         commentId: String? = null
     ): JmxResult<ActionResult> {
-        if (albumId.isBlank()) return JmxResult.Failure(JmxError.Schema("albumId 为空", field = "albumId"))
-        if (content.isBlank()) return JmxResult.Failure(JmxError.Schema("评论内容为空", field = "comment"))
+        val normalizedAlbumId = albumId.trim()
+        val normalizedContent = content.trim()
+        if (normalizedAlbumId.isBlank()) return JmxResult.Failure(JmxError.Schema("albumId 为空", field = "albumId"))
+        if (normalizedContent.isBlank()) return JmxResult.Failure(JmxError.Schema("评论内容为空", field = "comment"))
+        val normalizedCommentId = commentId?.trim()?.takeIf { it.isNotEmpty() } ?: "0"
         return action(
             ApiRoute.Comment,
             form = {
-                form("comment", content)
-                form("aid", albumId)
-                form("status", status)
-                form("comment_id", commentId)
+                form("comment", normalizedContent)
+                form("aid", normalizedAlbumId)
+                if (!status.isNullOrBlank()) form("status", status.trim())
+                form("comment_id", normalizedCommentId)
             }
         )
     }

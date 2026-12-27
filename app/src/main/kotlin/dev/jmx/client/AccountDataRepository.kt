@@ -342,10 +342,16 @@ internal class AccountDataRepository(
             }
             lastAutoCheckInAttemptAtMillis = now
             lastAutoCheckInAttemptIdentity = identity
+            withContext(Dispatchers.IO) { core.initializer.initialize() }
             return when (val result = checkIn(profile, null)) {
                 is JmxResult.Success -> if (result.value.message == "今日已签到") AutoCheckInResult.ALREADY_SIGNED else AutoCheckInResult.COMPLETED
                 is JmxResult.Failure -> AutoCheckInResult.FAILED
-            }        } finally {
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return AutoCheckInResult.FAILED
+        } finally {
             autoCheckInInFlight.set(false)
         }
     }
@@ -420,7 +426,7 @@ private var lastAutoCheckInAttemptAtMillis = 0L
 @Volatile
 private var lastAutoCheckInAttemptIdentity: String? = null
 
-private const val AUTO_CHECK_IN_MIN_INTERVAL_MILLIS = 15_000L
+private const val AUTO_CHECK_IN_MIN_INTERVAL_MILLIS = 2_000L
 
 internal fun resolveCheckInAfterEmptyPayload(
     refreshedInfo: JmxResult<DailyCheckInfo?>

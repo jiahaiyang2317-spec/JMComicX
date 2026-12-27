@@ -1,5 +1,6 @@
 package dev.jmx.client
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -598,42 +599,60 @@ private fun AlbumDetailScreen(
             onRequireLogin()
             return
         }
-        if (comment.isBlank() || pendingAction != null) return
+        val trimmed = comment.trim()
+        if (trimmed.isEmpty() || pendingAction != null) return
+        val wasReply = replyCommentId != null
+        val targetCommentId = replyCommentId
         pendingAction = DetailAccountAction.COMMENT
         actionError = null
         coroutineScope.launch {
-            when (val result = repository.commentAlbum(album.id, comment.trim(), replyCommentId)) {
-                is JmxResult.Success -> {
-                    val rejection = result.value.rejectionMessageOrNull()
-                    if (rejection != null) {
-                        actionError = rejection
-                    } else {
-                        showCommentComposer = false
-                        replyCommentId = null
-                        replyCommentUsername = null
-                        val latest = state as? AlbumDetailUiState.Content
-                        if (latest != null) {
-                            state = latest.copy(
-                                comments = latest.comments.copy(isLoading = true, error = null),
-                            )
-                            state = latest.copy(
-                                comments = repository.loadInitialComments(album.id),
-                            )
+            try {
+                when (val result = repository.commentAlbum(album.id, trimmed, targetCommentId)) {
+                    is JmxResult.Success -> {
+                        val rejection = result.value.rejectionMessageOrNull()
+                        if (rejection != null) {
+                            actionError = rejection
+                        } else {
+                            showCommentComposer = false
+                            replyCommentId = null
+                            replyCommentUsername = null
+                            Toast.makeText(
+                                applicationContext,
+                                if (wasReply) "回复已发表" else "评论已发表",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            val current = state as? AlbumDetailUiState.Content
+                            if (current != null) {
+                                state = current.copy(
+                                    comments = current.comments.copy(isLoading = true, error = null),
+                                )
+                                val refreshed = repository.loadInitialComments(album.id)
+                                val latest = state as? AlbumDetailUiState.Content
+                                if (latest?.detail?.id == current.detail.id) {
+                                    val updatedTotal = refreshed.total
+                                        ?: latest.detail.commentTotal?.let { if (wasReply) it else it + 1 }
+                                    state = latest.copy(
+                                        detail = latest.detail.copy(commentTotal = updatedTotal),
+                                        comments = refreshed,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is JmxResult.Failure -> {
+                        if (result.error.requiresLogin()) {
+                            showCommentComposer = false
+                            replyCommentId = null
+                            replyCommentUsername = null
+                            onRequireLogin()
+                        } else {
+                            actionError = result.error.toUiMessage()
                         }
                     }
                 }
-                is JmxResult.Failure -> {
-                    if (result.error.requiresLogin()) {
-                        showCommentComposer = false
-                        replyCommentId = null
-                        replyCommentUsername = null
-                        onRequireLogin()
-                    } else {
-                        actionError = result.error.toUiMessage()
-                    }
-                }
+            } finally {
+                pendingAction = null
             }
-            pendingAction = null
         }
     }
 
@@ -771,7 +790,13 @@ private fun AlbumDetailScreen(
         show = showCommentComposer,
         submitting = pendingAction == DetailAccountAction.COMMENT,
         replyingTo = replyCommentUsername,
-        onDismiss = { if (pendingAction == null) showCommentComposer = false },
+        onDismiss = {
+            if (pendingAction == null) {
+                showCommentComposer = false
+                replyCommentId = null
+                replyCommentUsername = null
+            }
+        },
         onSubmit = ::submitComment,
     )
     DetailActionErrorDialog(
@@ -1657,11 +1682,22 @@ private fun CommentCard(
                 fontWeight = FontWeight.SemiBold,
                 color = MiuixTheme.colorScheme.onSurface,
             )
-            if ((comment.likes ?: 0) > 0) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if ((comment.likes ?: 0) > 0) {
+                    Text(
+                        text = "${comment.likes} 赞",
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
                 Text(
-                    text = "${comment.likes} 赞",
+                    text = "回复",
+                    modifier = Modifier.clickable { onReply(comment) },
                     style = MiuixTheme.textStyles.footnote2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    color = MiuixTheme.colorScheme.primary,
                 )
             }
         }
@@ -1832,7 +1868,7 @@ internal class AlbumDetailRepository(
             core.interactionApi.commentAlbum(
                 albumId = albumId,
                 content = comment,
-                status = "1",
+                status = null,
                 commentId = commentId,
             )
         }
@@ -1988,7 +2024,10 @@ internal fun ActionResult.rejectionMessageOrNull(): String? {
 }
 
 private fun looksLikeActionRejection(message: String): Boolean {
-    return listOf("重复留言", "失败", "拒绝", "禁止", "无权限").any(message::contains)
+    return listOf(
+        "重复留言", "重複", "失败", "失敗", "拒绝", "拒絕", "禁止",
+        "无权限", "無權限", "请先登录", "請先登入", "过快", "過快", "无法", "無法",
+    ).any(message::contains)
 }
 
 internal data class DetailCommentsState(

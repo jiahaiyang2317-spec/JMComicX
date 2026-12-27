@@ -60,6 +60,15 @@ class ApiExtendedFacadeTest {
         val commentRequest = server.takeRequest()
         assertEquals("/comment", commentRequest.path)
         assertEquals("comment=hello&aid=123&status=false&comment_id=99", commentRequest.body.readUtf8())
+
+        server.enqueue(encryptedResponse("""{"status":"ok","msg":"commented"}"""))
+        val topLevel = kotlinx.coroutines.runBlocking {
+            api.commentAlbum("123", content = " hi ", status = null, commentId = null)
+        }
+        assertTrue(topLevel is JmxResult.Success)
+        val topLevelRequest = server.takeRequest()
+        assertEquals("/comment", topLevelRequest.path)
+        assertEquals("comment=hi&aid=123&comment_id=0", topLevelRequest.body.readUtf8())
     }
 
     @Test

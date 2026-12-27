@@ -281,14 +281,14 @@ private fun releaseUrl(tag: String): String = "$GITHUB_REPOSITORY_URL/releases/t
 private const val UPDATE_PREFERENCES = "jmx-update-preferences"
 private const val UPDATE_LOG_TAG = "JMComicX.Update"
 private const val AUTO_CHECK_KEY = "auto_check_enabled"
-private const val GITHUB_REPOSITORY_URL = "https://github.com/Sakura-TWT/JMComicX"
+private const val GITHUB_REPOSITORY_URL = "https://github.com/jiahaiyang2317-spec/JMComicX"
 private const val GITHUB_LATEST_RELEASE_URL = "$GITHUB_REPOSITORY_URL/releases/latest"
 private const val DEFAULT_UPDATE_BODY = "GitHub 已发布新版本，建议更新以获得最新功能和稳定性修复。"
 private val APK_LINK_PATTERN = Regex("""href=[\"']([^\"']+/releases/download/[^\"']+\.apk(?:\?[^\"']*)?)[\"']""", RegexOption.IGNORE_CASE)
 private val RELEASE_API_ENDPOINTS = listOf(
-    "https://api.github.com/repos/Sakura-TWT/JMComicX/releases/latest",
-    "https://gh.llkk.cc/https://api.github.com/repos/Sakura-TWT/JMComicX/releases/latest",
-    "https://ghproxy.net/https://api.github.com/repos/Sakura-TWT/JMComicX/releases/latest",
+    "https://api.github.com/repos/jiahaiyang2317-spec/JMComicX/releases/latest",
+    "https://gh.llkk.cc/https://api.github.com/repos/jiahaiyang2317-spec/JMComicX/releases/latest",
+    "https://ghproxy.net/https://api.github.com/repos/jiahaiyang2317-spec/JMComicX/releases/latest",
 )
 private val DOWNLOAD_PROXY_PREFIXES = listOf(
     "https://gh.llkk.cc/",

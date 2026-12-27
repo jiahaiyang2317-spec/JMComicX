@@ -112,10 +112,13 @@ class ImageHostRoutingInterceptor(
 fun imageOkHttpClient(base: OkHttpClient, registry: ImageHostRegistry): OkHttpClient {
     val dispatcher = Dispatcher().apply {
         maxRequests = 64
-        maxRequestsPerHost = 12
+        maxRequestsPerHost = 16
     }
     return base.newBuilder()
         .dispatcher(dispatcher)
+        .connectionPool(okhttp3.ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .addInterceptor(ImageHostRoutingInterceptor(registry))
         .build()
 }

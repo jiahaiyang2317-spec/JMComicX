@@ -8,9 +8,9 @@ import kotlinx.coroutines.sync.Semaphore
 internal object ImageWorkBudgets {
     private const val MIB = 1024L * 1024L
     const val MAX_ENCODED_BYTES = 16L * MIB
-    val prefetch = Semaphore(2)
-    val decoderSlots = Semaphore(2)
-    val decodeDispatcher = Dispatchers.Default.limitedParallelism(2)
+    val prefetch = Semaphore(4)
+    val decoderSlots = Semaphore(3)
+    val decodeDispatcher = Dispatchers.Default.limitedParallelism(3)
     val decodeMemory = WeightedResourceGate((Runtime.getRuntime().maxMemory() / 4).coerceIn(32L * MIB, 128L * MIB))
 }
 
