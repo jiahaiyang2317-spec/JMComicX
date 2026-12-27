@@ -1,6 +1,8 @@
 package dev.jmx.client
 
+import android.content.ClipboardManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -22,6 +24,44 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
 
 class MainActivity : ComponentActivity() {
+    private var detectedPlateId by mutableStateOf<String?>(null)
+
+    override fun onStop() {
+        super.onStop()
+        ClipboardPlateGuard.onActivityStop(isChangingConfigurations)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ClipboardPlateGuard.consumeCheckPending()) {
+            checkClipboardForPlate()
+        }
+    }
+
+    private fun checkClipboardForPlate() {
+        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
+        val timestamp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { clipboard.primaryClipDescription?.timestamp }.getOrNull()
+        } else {
+            null
+        }
+        if (!ClipboardPlateGuard.shouldInspectClipTimestamp(timestamp)) return
+        val text = try {
+            val clip = clipboard.primaryClip
+            if (clip != null && clip.itemCount > 0) {
+                clip.getItemAt(0)?.coerceToText(this)?.toString()
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+        val plateId = extractClipboardPlateId(text) ?: return
+        if (ClipboardPlateGuard.shouldPrompt(plateId)) {
+            detectedPlateId = plateId
+        }
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (ReaderVolumeKeyDispatcher.shouldConsume(keyCode)) {
             if (event.repeatCount == 0) ReaderVolumeKeyDispatcher.dispatch(keyCode)
@@ -60,6 +100,12 @@ class MainActivity : ComponentActivity() {
                     onThemeModeChanged = { updated ->
                         themeMode = updated
                         themeStore.save(updated)
+                    },
+                    detectedPlateId = detectedPlateId,
+                    onConsumeDetectedPlate = { detectedPlateId = null },
+                    onDismissDetectedPlate = { plateId ->
+                        ClipboardPlateGuard.markDismissed(plateId)
+                        detectedPlateId = null
                     },
                 )
             }

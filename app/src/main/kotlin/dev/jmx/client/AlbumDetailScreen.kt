@@ -1,5 +1,8 @@
 package dev.jmx.client
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -17,6 +20,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1046,11 +1050,31 @@ private fun DetailSummary(
                 )
             }
         }
+        val context = LocalContext.current
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            DetailMetaLine(label = "JM车号", value = "JM${album.id}")
+            DetailMetaLine(
+                label = "JM车号（点击复制）",
+                value = "JM${album.id}",
+                onClick = {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return@DetailMetaLine
+                    val plateText = "JM${album.id}"
+                    try {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("JM车号", plateText))
+                        val ts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            runCatching { clipboard.primaryClipDescription?.timestamp }.getOrNull()
+                        } else {
+                            null
+                        }
+                        ClipboardPlateGuard.markCopiedByApp(album.id, ts)
+                        Toast.makeText(context, "已复制 $plateText", Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
             DetailMetaValues(
                 label = "作者",
                 values = detail?.authors?.takeIf { it.isNotEmpty() } ?: listOf(album.author),
@@ -1068,8 +1092,22 @@ private fun DetailSummary(
 }
 
 @Composable
-private fun DetailMetaLine(label: String, value: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+private fun DetailMetaLine(
+    label: String,
+    value: String,
+    onClick: (() -> Unit)? = null,
+) {
+    Column(
+        modifier = if (onClick != null) {
+            Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onClick)
+                .padding(vertical = 2.dp)
+        } else {
+            Modifier
+        },
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         Text(
             text = label,
             style = MiuixTheme.textStyles.footnote2,

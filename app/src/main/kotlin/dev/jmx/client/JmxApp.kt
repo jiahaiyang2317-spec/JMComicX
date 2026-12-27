@@ -14,19 +14,27 @@ import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
@@ -40,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -54,6 +63,7 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.jmx.client.core.image.ImageUrl
 import dev.jmx.client.core.result.JmxResult
 import dev.jmx.client.core.result.toUserMessage
 import dev.jmx.client.effect.BlurredBar
@@ -64,6 +74,8 @@ import dev.jmx.client.effect.BlurredFloatingNavigationBar
 import dev.jmx.client.effect.liquid.IosLiquidGlassNavigationBar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBarItem
 import top.yukonga.miuix.kmp.basic.NavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationBarItem
@@ -71,6 +83,8 @@ import top.yukonga.miuix.kmp.basic.NavigationItem
 import top.yukonga.miuix.kmp.basic.NavigationRail
 import top.yukonga.miuix.kmp.basic.NavigationRailItem
 import top.yukonga.miuix.kmp.basic.NavigationRailValue
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.rememberNavigationRailState
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -94,6 +108,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun JmxApp(
     themeMode: AppThemeMode,
     onThemeModeChanged: (AppThemeMode) -> Unit,
+    detectedPlateId: String? = null,
+    onConsumeDetectedPlate: () -> Unit = {},
+    onDismissDetectedPlate: (String) -> Unit = {},
 ) {
     val tabs = remember {
         listOf(
@@ -1265,6 +1282,62 @@ internal fun JmxApp(
             message = updateState.resultMessage,
             onDismiss = updateManager::dismissResultMessage,
         )
+
+        AnimatedVisibility(
+            visible = detectedPlateId != null,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .zIndex(12f),
+        ) {
+            val plateId = detectedPlateId ?: return@AnimatedVisibility
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "检测到车牌号 JM$plateId",
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        text = "关闭",
+                        onClick = { onDismissDetectedPlate(plateId) },
+                    )
+                    TextButton(
+                        text = "直达",
+                        onClick = {
+                            onConsumeDetectedPlate()
+                            readerRequest = null
+                            searchExpanded = false
+                            pendingSearchQuery = null
+                            val host = homeRepository.currentImageHost
+                            detailRequest = AlbumDetailTransitionRequest(
+                                album = HomeAlbum(
+                                    id = plateId,
+                                    name = "JM$plateId",
+                                    author = "",
+                                    coverUrl = ImageUrl.albumCover(host, plateId),
+                                    imageHost = host,
+                                ),
+                                sourceBounds = null,
+                                origin = AlbumDetailOrigin.HOME,
+                            )
+                        },
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                }
+            }
+        }
     }
 }
 
