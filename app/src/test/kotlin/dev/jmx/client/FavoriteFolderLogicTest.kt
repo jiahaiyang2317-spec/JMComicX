@@ -4,6 +4,8 @@ import dev.jmx.client.core.api.FavoriteFolder
 import dev.jmx.client.core.result.JmxResult
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -56,4 +58,24 @@ class FavoriteFolderLogicTest {
         }
         assertTrue(result is JmxResult.Failure)
     }
+
+    @Test
+    fun validateFavoriteFolderNameRejectsEmptySpacesReservedDuplicateAndTooLong() {
+        val existing = listOf(FavoriteFolder("7", "稍后看", null))
+        assertNotNull(validateFavoriteFolderName("", existing))
+        assertNotNull(validateFavoriteFolderName("   ", existing))
+        assertNotNull(validateFavoriteFolderName(" 全部 ", existing))
+        assertNotNull(validateFavoriteFolderName(" 稍后看 ", existing))
+        assertNotNull(validateFavoriteFolderName("a".repeat(MAX_FAVORITE_FOLDER_NAME_LENGTH + 1), existing))
+        assertNull(validateFavoriteFolderName(" 新收藏夹 ", existing))
+    }
+
+    @Test
+    fun resolveCreatedFolderIdSupportsReturnedIdNewIdDiffAndNameMatchForZeroToOne() {
+        val firstFolder = FavoriteFolder("42", "稍后看", null)
+        assertEquals("42", resolveCreatedFolderId(emptySet(), listOf(firstFolder), "42", "别的"))
+        assertEquals("42", resolveCreatedFolderId(emptySet(), listOf(firstFolder), null, "别的"))
+        assertEquals("42", resolveCreatedFolderId(setOf("42"), listOf(firstFolder), null, " 稍后看 "))
+    }
 }
+

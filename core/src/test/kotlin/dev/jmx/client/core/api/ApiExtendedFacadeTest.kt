@@ -15,6 +15,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -109,6 +110,34 @@ class ApiExtendedFacadeTest {
         server.enqueue(encryptedResponse("""{"status":"error","msg":"folder missing"}"""))
         val result = kotlinx.coroutines.runBlocking { api.moveFavoritesToFolder(listOf("123"), 7) }
         assertTrue(result is JmxResult.Failure)
+    }
+
+    @Test
+    fun favoriteFolderCreateUsesDedicatedRouteAndEncodesName() {
+        val api = InteractionApi(createClient())
+        server.enqueue(encryptedResponse("""{"status":"ok","msg":"created","folder_id":"42"}"""))
+        val result = kotlinx.coroutines.runBlocking { api.createFavoriteFolder("  My List & More  ") }
+        assertTrue(result is JmxResult.Success)
+        assertEquals("42", (result as JmxResult.Success).value.createdFolderIdOrNull())
+        val request = server.takeRequest()
+        assertEquals("/favorite_folder", request.path)
+        val rawBody = request.body.readUtf8()
+        assertFalse(rawBody.contains(" "))
+        assertTrue(rawBody.contains("%26"))
+        val formParams = rawBody.split("&").associate { pair ->
+            val (key, value) = pair.split("=", limit = 2)
+            java.net.URLDecoder.decode(key, "UTF-8") to java.net.URLDecoder.decode(value, "UTF-8")
+        }
+        assertEquals(mapOf("type" to "add", "folder_name" to "My List & More"), formParams)
+    }
+
+    @Test
+    fun favoriteFolderCreateRejectsHttp200BusinessFailure() {
+        val api = InteractionApi(createClient())
+        server.enqueue(encryptedResponse("""{"status":"error","msg":"资料夹名称已存在"}"""))
+        val result = kotlinx.coroutines.runBlocking { api.createFavoriteFolder("重复") }
+        assertTrue(result is JmxResult.Failure)
+        assertEquals("资料夹名称已存在", (result as JmxResult.Failure).error.message)
     }
 
     @Test

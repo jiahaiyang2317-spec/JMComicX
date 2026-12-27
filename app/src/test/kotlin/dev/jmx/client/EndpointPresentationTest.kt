@@ -120,4 +120,67 @@ class EndpointPresentationTest {
         assertEquals(before, before.withApiProbe(EndpointProbeUi("https://unknown.invalid", success = false), api))
         assertEquals(before, before.withImageProbe(EndpointProbeUi("https://unknown.invalid", success = false)))
     }
+
+    @Test fun selectBestEndpointsPicksLowestPositiveLatencyPerGroupAndSkipsInvalid() {
+        val apiFast = "https://api-fast.example.invalid"
+        val apiSlow = "https://api-slow.example.invalid"
+        val imgFast = "https://img-fast.example.invalid"
+        val imgSlow = "https://img-slow.example.invalid"
+        val snapshot = EndpointSettingsState(
+            automatic = false,
+            selectedApiUrl = apiSlow,
+            activeApiUrl = apiSlow,
+            selectedImageUrl = imgSlow,
+            apiEndpoints = listOf(
+                EndpointProbeUi("https://api-fail.example.invalid", 10L, false),
+                EndpointProbeUi("https://api-zero.example.invalid", 0L, true),
+                EndpointProbeUi("https://api-neg.example.invalid", -5L, true),
+                EndpointProbeUi("https://api-null.example.invalid", null, true),
+                EndpointProbeUi(apiSlow, 350L, true),
+                EndpointProbeUi(apiFast, 120L, true),
+            ),
+            imageEndpoints = listOf(
+                EndpointProbeUi("https://img-fail.example.invalid", 5L, false),
+                EndpointProbeUi("https://img-zero.example.invalid", 0L, true),
+                EndpointProbeUi(imgSlow, 500L, true),
+                EndpointProbeUi(imgFast, 180L, true),
+            ),
+        )
+        val best = snapshot.selectBestEndpoints()
+        assertEquals(apiFast, best.apiUrl)
+        assertEquals(imgFast, best.imageUrl)
+        val plan = snapshot.planAutoSelect(best)
+        assertEquals(apiFast, plan.switchApiTo)
+        assertEquals(imgFast, plan.switchImageTo)
+        assertEquals("已自动切换至最优线路与图源", plan.message)
+    }
+
+    @Test fun planAutoSelectAvoidsSwitchingWhenAlreadyOptimalOrGroupFailed() {
+        val optimal = state()
+        val noOp = optimal.planAutoSelect(optimal.selectBestEndpoints())
+        assertNull(noOp.switchApiTo)
+        assertNull(noOp.switchImageTo)
+        assertEquals("当前已是延迟最低节点", noOp.message)
+
+        val allFailed = optimal.copy(
+            apiEndpoints = listOf(EndpointProbeUi(api, 100L, false)),
+            imageEndpoints = listOf(EndpointProbeUi(image, 100L, false)),
+        )
+        val failedPlan = allFailed.planAutoSelect(allFailed.selectBestEndpoints())
+        assertNull(failedPlan.switchApiTo)
+        assertNull(failedPlan.switchImageTo)
+        assertEquals("测速失败，保留当前节点", failedPlan.message)
+    }
+
+    @Test fun batchCoordinatorInvalidatesInFlightAutoSelect() {
+        val coordinator = EndpointProbeBatchCoordinator()
+        val first = coordinator.beginBatch()
+        assertTrue(coordinator.isActive(first))
+        coordinator.invalidate()
+        assertFalse(coordinator.isActive(first))
+        val second = coordinator.beginBatch()
+        assertFalse(coordinator.isActive(first))
+        assertTrue(coordinator.isActive(second))
+    }
 }
+
