@@ -69,8 +69,8 @@ class AccountLogicTest {
     }
 
     @Test
-    fun imageDiskCacheBudgetStaysAtTwoHundredFiftySixMegabytes() {
-        assertEquals(256L * 1024L * 1024L, IMAGE_DISK_CACHE_MAX_BYTES)
+    fun imageDiskCacheBudgetStaysAtFiveHundredTwelveMegabytes() {
+        assertEquals(512L * 1024L * 1024L, IMAGE_DISK_CACHE_MAX_BYTES)
     }
 
     @Test

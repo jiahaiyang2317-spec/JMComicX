@@ -94,8 +94,8 @@ class ImageMemoryTrimPolicyTest {
             if (levels.first() != 20) assertEquals(before, after)
             mapOf("levels" to levels, "beforeSourceEquivalent" to before, "afterActualPolicy" to after)
         }
-        assertEquals(0.25, IMAGE_MEMORY_CACHE_PERCENT, 0.0)
-        assertEquals(256L * 1024 * 1024, IMAGE_DISK_CACHE_MAX_BYTES)
+        assertEquals(0.30, IMAGE_MEMORY_CACHE_PERCENT, 0.0)
+        assertEquals(512L * 1024 * 1024, IMAGE_DISK_CACHE_MAX_BYTES)
         savePerformanceEvidence("memory-trim", mapOf("rows" to rows,
             "fixture" to "8 frozen 64x64 ARGB PNGs; actual Coil strong MemoryCache, weak references disabled",
             "decoder" to "actual BitmapFactory; not full Coil reader restore pipeline",
