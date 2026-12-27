@@ -2,6 +2,7 @@ package dev.jmx.client
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -35,7 +36,7 @@ class ReaderPreloadPolicyTest {
 
     @Test
     fun slidingWindowKeepsInWindowJobsAndCancelsOnlyOutOfWindowJobs() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + coroutineContext)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext[Job]))
         val gates = (0..15).associateWith { CompletableDeferred<Unit>() }
         val started = mutableListOf<Int>()
         val preloader = ReaderSlidingWindowPreloader(scope, maxConcurrent = 10) { _, index ->
@@ -71,7 +72,7 @@ class ReaderPreloadPolicyTest {
 
     @Test
     fun slidingWindowRespectsMaxConcurrencyOfTwo() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + coroutineContext)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext[Job]))
         val inFlight = AtomicInteger(0)
         val maxSeen = AtomicInteger(0)
         val completed = AtomicInteger(0)
