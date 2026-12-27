@@ -152,7 +152,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.request.CachePolicy
-import coil3.request.memoryCachePolicy
 import dev.jmx.client.core.image.ImageHostRoutingInterceptor
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
