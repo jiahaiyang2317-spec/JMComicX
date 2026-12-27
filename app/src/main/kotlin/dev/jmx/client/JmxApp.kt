@@ -300,9 +300,10 @@ internal fun JmxApp(
         mainPagerState.syncPage()
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, updateManager) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) foregroundRevision++
+            if (event == Lifecycle.Event.ON_RESUME) updateManager.refreshInstallPermissionState()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -1226,16 +1227,24 @@ internal fun JmxApp(
 
         AppUpdateDialog(
             info = updateState.availableUpdate,
-            launchingDownload = updateState.launchingDownload,
+            phase = updateState.phase,
             onLater = updateManager::dismissUpdate,
+            onSkip = {
+                val info = updateState.availableUpdate ?: return@AppUpdateDialog
+                updateManager.skipUpdate(info.versionName)
+            },
             onUpdate = {
                 val info = updateState.availableUpdate ?: return@AppUpdateDialog
-                coroutineScope.launch {
-                    val url = updateManager.resolveDownloadUrl(info)
-                    runCatching { uriHandler.openUri(url) }
-                        .onSuccess { updateManager.dismissUpdate() }
-                        .onFailure { updateManager.reportDownloadLaunchFailure() }
-                }
+                updateManager.startDownload(coroutineScope, info)
+            },
+            onCancelDownload = updateManager::cancelDownload,
+            onInstall = { apkFilePath ->
+                updateManager.launchInstallOrSettings(context, apkFilePath)
+            },
+            onOpenBrowser = { fallbackUrl ->
+                runCatching { uriHandler.openUri(fallbackUrl) }
+                    .onSuccess { updateManager.dismissUpdate() }
+                    .onFailure { updateManager.reportDownloadLaunchFailure() }
             },
         )
         UpdateResultDialog(

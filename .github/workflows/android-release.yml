@@ -43,11 +43,34 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept licenses and prepare Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${ANDROID_SDK}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK}" >> "$GITHUB_ENV"
+          SDKMANAGER="${ANDROID_SDK}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
 
-      - name: Install Android platform
-        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
+          (yes 2>/dev/null || true) | "$SDKMANAGER" --licenses > /dev/null || true
+          (yes 2>/dev/null || true) | "$SDKMANAGER" --channel=3 --licenses > /dev/null || true
+
+          TARGET_SDK="$(grep -rhoE 'compileSdk(\.set)?[[:space:]]*[=(]?[[:space:]]*"?[0-9]+' app/build.gradle* build.gradle* gradle/libs.versions.toml gradle.properties 2>/dev/null | grep -oE '[0-9]+' | head -n1 || true)"
+          TARGET_SDK="${TARGET_SDK:-37}"
+          echo "Detected target compileSdk: ${TARGET_SDK}"
+
+          AVAILABLE="$("$SDKMANAGER" --list --channel=3 2>/dev/null | awk '{print $1}' | sort -u || true)"
+          PLATFORM_PKG="$(printf '%s\n' "$AVAILABLE" | grep -E "^platforms;android-${TARGET_SDK}([^[:space:]]*)?$" | head -n1 || true)"
+          BUILD_TOOLS_PKG="$(printf '%s\n' "$AVAILABLE" | grep -E "^build-tools;${TARGET_SDK}\." | sort -V | tail -n1 || true)"
+
+          echo "Matched packages: platform='${PLATFORM_PKG:-none}', build-tools='${BUILD_TOOLS_PKG:-none}'"
+          if [ -n "$PLATFORM_PKG" ]; then
+            "$SDKMANAGER" --channel=3 "$PLATFORM_PKG" || echo "Platform pre-install skipped, letting Gradle resolve it."
+          fi
+          if [ -n "$BUILD_TOOLS_PKG" ]; then
+            "$SDKMANAGER" --channel=3 "$BUILD_TOOLS_PKG" || echo "Build-tools pre-install skipped, letting Gradle resolve it."
+          fi
 
       - name: Restore release signing key
         shell: bash
@@ -60,7 +83,7 @@ jobs:
           test -n "$JMX_RELEASE_KEY_ALIAS"
           test -n "$JMX_RELEASE_KEY_PASSWORD"
           mkdir -p "$(dirname "$JMX_RELEASE_KEYSTORE_FILE")"
-          printf '%s' "$JMX_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$JMX_RELEASE_KEYSTORE_FILE"
+          printf '%s' "$JMX_RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$JMX_RELEASE_KEYSTORE_FILE"
 
       - name: Make Gradle executable
         run: chmod +x gradlew
@@ -72,14 +95,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          source version.properties
+          VERSION_NAME="$(grep -E '^[[:space:]]*VERSION_NAME[[:space:]]*=' version.properties 2>/dev/null | head -n1 | cut -d'=' -f2- | tr -d '[:space:]\r"' || true)"
+          VERSION_NAME="${VERSION_NAME:-${GITHUB_SHA::7}}"
+          echo "Resolved VERSION_NAME=${VERSION_NAME}"
+
           APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
           test -n "$APK"
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
           "$APKSIGNER" verify --verbose --print-certs "$APK"
           mkdir -p artifacts
           cp "$APK" "artifacts/JMComicX-v${VERSION_NAME}-release.apk"
-          sha256sum "artifacts/JMComicX-v${VERSION_NAME}-release.apk" > "artifacts/JMComicX-v${VERSION_NAME}-release.apk.sha256"
+          (cd artifacts && sha256sum "JMComicX-v${VERSION_NAME}-release.apk" > "JMComicX-v${VERSION_NAME}-release.apk.sha256")
           echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
 
       - name: Upload release APK
@@ -97,6 +123,7 @@ jobs:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.VERSION_NAME) }}
           name: JMComicX v${{ env.VERSION_NAME }}
           files: artifacts/*
+          fail_on_unmatched_files: true
           generate_release_notes: true
           draft: false
           prerelease: false
