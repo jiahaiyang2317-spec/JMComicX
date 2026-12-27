@@ -293,6 +293,8 @@ private fun ComicReaderContent(
     var sliderDraft by remember { mutableStateOf<Float?>(null) }
     val failedPages = remember(selectedChapter.id) { mutableStateMapOf<Int, String>() }
     val pageRetryKeys = remember(selectedChapter.id) { mutableStateMapOf<Int, Int>() }
+    val autoRetryAttempts = remember(selectedChapter.id) { mutableStateMapOf<Int, Int>() }
+    val autoRetryJobs = remember(selectedChapter.id) { mutableStateMapOf<Int, Job>() }
     val listState = key(selectedChapter.id) {
         rememberLazyListState(initialFirstVisibleItemIndex = initialPageForChapter)
     }
@@ -319,6 +321,8 @@ private fun ComicReaderContent(
 
     DisposableEffect(selectedChapter.id, geometry) {
         onDispose {
+            autoRetryJobs.values.forEach(Job::cancel)
+            autoRetryJobs.clear()
             if (geometry.dirty) {
                 geometryStore.save(selectedChapter.id, geometry.snapshot())
                 geometry.markSaved()
@@ -336,7 +340,7 @@ private fun ComicReaderContent(
         }
     }
     DisposableEffect(prefetch) {
-        onDispose { prefetch.clear() }
+        onDispose { prefetch.dispose() }
     }
 
     fun updateSettings(updated: ReaderSettings) {
@@ -616,13 +620,36 @@ private fun ComicReaderContent(
                     onFlipBackward = {
                         previousChapterIndex?.let { selectChapter(it, ReaderChapterLanding.LAST) }
                     },
-                    onPageFailed = { index, message -> failedPages[index] = message },
+                    onPageFailed = { index, message ->
+                        val attempt = autoRetryAttempts[index] ?: 0
+                        val retryDelay = readerAutoRetryDelayOrNull(attempt)
+                        if (retryDelay != null) {
+                            autoRetryJobs.remove(index)?.cancel()
+                            autoRetryJobs[index] = coroutineScope.launch {
+                                delay(retryDelay)
+                                autoRetryJobs.remove(index)
+                                if (index !in failedPages) {
+                                    autoRetryAttempts[index] = attempt + 1
+                                    pageRetryKeys[index] = (pageRetryKeys[index] ?: 0) + 1
+                                }
+                            }
+                        } else {
+                            autoRetryJobs.remove(index)?.cancel()
+                            failedPages[index] = message
+                        }
+                    },
                     onPageLoaded = { index, width, height ->
+                        autoRetryJobs.remove(index)?.cancel()
+                        autoRetryAttempts.remove(index)
                         failedPages.remove(index)
                         geometry.record(index, width, height)
-                        pages.getOrNull(index)?.let { prefetch.markSucceeded(selectedChapter.id, it, viewportWidthPx) }
+                        coroutineScope.launch {
+                            prefetch.markSucceeded(selectedChapter.id, index)
+                        }
                     },
                     onRetryPage = { index ->
+                        autoRetryJobs.remove(index)?.cancel()
+                        autoRetryAttempts.remove(index)
                         failedPages.remove(index)
                         pageRetryKeys[index] = (pageRetryKeys[index] ?: 0) + 1
                     },
@@ -1282,21 +1309,24 @@ private fun ReaderPageImage(
             .background(MiuixTheme.colorScheme.surface),
         contentAlignment = Alignment.Center,
     ) {
-        AsyncImage(
-            model = request,
-            contentDescription = "第 ${page.index + 1} 页",
-            modifier = Modifier.fillMaxWidth(),
-            contentScale = ContentScale.FillWidth,
-            alignment = Alignment.TopCenter,
-            onSuccess = { state ->
-                loading = false
-                onLoaded(state.result.image.width, state.result.image.height)
-            },
-            onError = { state ->
-                loading = false
-                onError(state.result.throwable.message ?: "图片请求失败")
-            },
-        )
+        key(page.cacheKey, retryKey) {
+            AsyncImage(
+                model = request,
+                contentDescription = "第 ${page.index + 1} 页",
+                modifier = Modifier.fillMaxWidth(),
+                contentScale = ContentScale.FillWidth,
+                alignment = Alignment.TopCenter,
+                onSuccess = { state ->
+                    loading = false
+                    onLoaded(state.result.image.width, state.result.image.height)
+                },
+                onError = { state ->
+                    if (state.result.throwable !is CancellationException) {
+                        onError(state.result.throwable.message ?: "图片请求失败")
+                    }
+                },
+            )
+        }
         AnimatedVisibility(
             visible = loading && spinnerReady,
             enter = fadeIn(),
@@ -2545,32 +2575,61 @@ internal fun readerPageVelocity(
  * 深度写死成 2，追不上翻页速度。这里三处都改掉，并且旧窗口的请求一出窗就取消——
  * 否则跳页后新窗口要排在一串没人要的请求后面，用户感觉"越跳越慢"。
  */
-private data class ReaderPrefetchKey(val chapterId: String, val page: ReaderPage, val width: Int)
-
 private class ReaderPrefetchController(
     context: Context,
     private val imageLoader: ImageLoader,
     scope: CoroutineScope,
 ) {
+    private data class Snapshot(val chapterId: String, val pages: List<ReaderPage>, val width: Int)
+
     private val applicationContext = context.applicationContext
-    private val scheduler = ReaderWorkScheduler<ReaderPrefetchKey>(scope) { key ->
-        ImageWorkBudgets.prefetch.withPermit {
-            backgroundNetwork {
-                imageLoader.execute(buildReaderImageRequest(applicationContext, key.page, 0, key.width)) is SuccessResult
-            }
+    @Volatile
+    private var snapshot = Snapshot(chapterId = "", pages = emptyList(), width = 0)
+    private val preloader = ReaderSlidingWindowPreloader(
+        parentScope = scope,
+        maxConcurrent = READER_PRELOAD_CONCURRENCY,
+    ) { chapterId, pageIndex ->
+        val current = snapshot
+        if (current.chapterId != chapterId || current.width <= 0) {
+            return@ReaderSlidingWindowPreloader false
+        }
+        val page = current.pages.getOrNull(pageIndex) ?: return@ReaderSlidingWindowPreloader false
+        backgroundNetwork {
+            imageLoader.execute(
+                buildReaderImageRequest(applicationContext, page, 0, current.width),
+            ) is SuccessResult
         }
     }
-    fun update(
-        chapterId: String, pages: List<ReaderPage>, center: Int, forward: Boolean, velocity: Float,
-        viewportWidthPx: Int, decodedWidthPx: Int, pageAspect: Float,
+
+    suspend fun update(
+        chapterId: String,
+        pages: List<ReaderPage>,
+        center: Int,
+        forward: Boolean,
+        velocity: Float,
+        viewportWidthPx: Int,
+        decodedWidthPx: Int,
+        pageAspect: Float,
     ) {
-        if (pages.isEmpty()) { scheduler.clear(); return }
-        val plan = readerPrefetchPlan(imageLoader.memoryCache?.maxSize ?: 0L, readerEstimatedPageBytes(decodedWidthPx, pageAspect), velocity)
-        val window = readerPrefetchWindow(center, plan.ahead, plan.behind, forward, pages.size)
-        scheduler.update(window.map { ReaderPrefetchKey(chapterId, pages[it], viewportWidthPx) })
+        if (pages.isEmpty()) {
+            snapshot = Snapshot(chapterId = "", pages = emptyList(), width = 0)
+            preloader.cancelAll()
+            return
+        }
+        snapshot = Snapshot(chapterId = chapterId, pages = pages, width = viewportWidthPx)
+        val windowSize = readerSlidingWindowSize(velocity)
+        preloader.updateWindow(
+            chapterId = chapterId,
+            currentPage = center,
+            pageCount = pages.size,
+            windowSize = windowSize,
+        )
     }
-    fun markSucceeded(chapterId: String, page: ReaderPage, width: Int) = scheduler.markSucceeded(ReaderPrefetchKey(chapterId, page, width))
-    fun clear() = scheduler.clear()
+
+    suspend fun markSucceeded(chapterId: String, pageIndex: Int) =
+        preloader.markSucceeded(chapterId, pageIndex)
+
+    fun dispose() = preloader.dispose()
 }
 /** 换章手势的进度与"已越过阈值"。方向由调用方持有，这里只看位移大小。 */
 internal data class ReaderFlipState(val progress: Float, val armed: Boolean)
