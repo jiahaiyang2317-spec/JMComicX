@@ -31,6 +31,10 @@ class ImageHostRoutingInterceptor(
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
+        if (original.header(HEADER_EXPLICIT_IMAGE_HOST) != null) {
+            val cleaned = original.newBuilder().removeHeader(HEADER_EXPLICIT_IMAGE_HOST).build()
+            return chain.proceed(cleaned)
+        }
         if (!original.isRoutableImageRequest()) return chain.proceed(original)
 
         val tried = linkedSetOf<String>()
@@ -78,6 +82,11 @@ class ImageHostRoutingInterceptor(
         return registry.knows(url.host)
     }
 
+    companion object {
+        const val HEADER_EXPLICIT_IMAGE_HOST = "X-Jmx-Pin-Host"
+        private const val MEDIA_PATH_PREFIX = "/media/"
+    }
+
     private fun Request.withHost(host: String): Request {
         if (url.host.equals(host, ignoreCase = true)) return this
         // 只换主机，不动 Referer 等请求头：CDN 不校验 Referer 与主机是否一致，
@@ -94,10 +103,6 @@ class ImageHostRoutingInterceptor(
      */
     private fun shouldSwitchHost(code: Int): Boolean {
         return code == 403 || code == 408 || code == 429 || code >= 500
-    }
-
-    private companion object {
-        const val MEDIA_PATH_PREFIX = "/media/"
     }
 }
 
