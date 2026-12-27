@@ -52,3 +52,58 @@ internal fun EndpointSettingsState.withApiProbe(probe: EndpointProbeUi, activeUr
 
 internal fun EndpointSettingsState.withImageProbe(probe: EndpointProbeUi): EndpointSettingsState =
     copy(imageEndpoints = imageEndpoints.map { if (it.url == probe.url) probe else it })
+
+internal data class BestEndpointSelection(
+    val apiUrl: String?,
+    val imageUrl: String?,
+)
+
+internal fun List<EndpointProbeUi>.fastestValidEndpointUrl(): String? =
+    asSequence()
+        .filter { it.success == true && it.latencyMillis != null && it.latencyMillis > 0L }
+        .minByOrNull { it.latencyMillis!! }
+        ?.url
+
+internal fun EndpointSettingsState.selectBestEndpoints(): BestEndpointSelection =
+    BestEndpointSelection(
+        apiUrl = apiEndpoints.fastestValidEndpointUrl(),
+        imageUrl = imageEndpoints.fastestValidEndpointUrl(),
+    )
+
+internal class EndpointProbeBatchCoordinator {
+    private var currentBatchId: Long = 0L
+
+    fun beginBatch(): Long = ++currentBatchId
+
+    fun invalidate() {
+        currentBatchId++
+    }
+
+    fun isActive(batchId: Long): Boolean = batchId == currentBatchId
+}
+
+internal data class EndpointAutoSelectPlan(
+    val switchApiTo: String?,
+    val switchImageTo: String?,
+    val message: String,
+)
+
+internal fun EndpointSettingsState.planAutoSelect(best: BestEndpointSelection): EndpointAutoSelectPlan {
+    val switchApiTo = best.apiUrl?.takeIf { !isApiSelected(it) }
+    val switchImageTo = best.imageUrl?.takeIf { !isImageSelected(it) }
+    val message = when {
+        best.apiUrl == null && best.imageUrl == null -> "测速失败，保留当前节点"
+        switchApiTo != null && switchImageTo != null -> "已自动切换至最优线路与图源"
+        switchApiTo != null && best.imageUrl == null -> "已切换最优 API 线路，图片源测速失败已保留"
+        switchImageTo != null && best.apiUrl == null -> "已切换最优图片源，API 线路测速失败已保留"
+        switchApiTo != null -> "已自动切换至最优 API 线路"
+        switchImageTo != null -> "已自动切换至最优图片源"
+        else -> "当前已是延迟最低节点"
+    }
+    return EndpointAutoSelectPlan(
+        switchApiTo = switchApiTo,
+        switchImageTo = switchImageTo,
+        message = message,
+    )
+}
+

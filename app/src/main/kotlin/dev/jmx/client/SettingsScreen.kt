@@ -1,5 +1,6 @@
 package dev.jmx.client
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -17,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,6 +33,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -41,6 +44,10 @@ import dev.jmx.client.effect.FloatingNavBarStyle
 import dev.jmx.client.effect.TopBarBlurStyle
 import dev.jmx.client.core.result.JmxResult
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -349,6 +356,7 @@ private fun EndpointSelectionDialog(
     onImageHostChanged: () -> Unit,
     onEndpointSelectionChanged: () -> Unit,
 ) {
+    val context = LocalContext.current
     var state by remember(repository) {
         mutableStateOf(
             EndpointDialogState(
@@ -356,8 +364,19 @@ private fun EndpointSelectionDialog(
             ),
         )
     }
-    var refreshKey by remember { mutableIntStateOf(0) }
+    var retestingAll by remember { mutableStateOf(false) }
+    val autoSelectCoordinator = remember(repository) { EndpointProbeBatchCoordinator() }
+    var batchJob by remember { mutableStateOf<Job?>(null) }
     val coroutineScope = rememberCoroutineScope()
+
+    fun cancelBatch(cancelRunningJob: Boolean) {
+        autoSelectCoordinator.invalidate()
+        retestingAll = false
+        if (cancelRunningJob) {
+            batchJob?.cancel()
+            batchJob = null
+        }
+    }
 
     fun refreshSelection() {
         val snapshot = repository.endpointSnapshot()
@@ -383,8 +402,13 @@ private fun EndpointSelectionDialog(
     fun probeApi(url: String) {
         updateApiProbe(EndpointProbeUi(url = url))
         coroutineScope.launch {
-            val probe = runCatching { repository.probeApiEndpoint(url) }
-                .getOrElse { EndpointProbeUi(url = url, success = false) }
+            val probe = try {
+                repository.probeApiEndpoint(url)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                EndpointProbeUi(url = url, success = false)
+            }
             updateApiProbe(probe)
         }
     }
@@ -392,37 +416,108 @@ private fun EndpointSelectionDialog(
     fun probeImage(url: String) {
         updateImageProbe(EndpointProbeUi(url = url))
         coroutineScope.launch {
-            val probe = runCatching { repository.probeImageEndpoint(url) }
-                .getOrElse { EndpointProbeUi(url = url, success = false) }
+            val probe = try {
+                repository.probeImageEndpoint(url)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                EndpointProbeUi(url = url, success = false)
+            }
             updateImageProbe(probe)
         }
     }
 
-    LaunchedEffect(show, refreshKey, repository) {
-        if (!show) return@LaunchedEffect
+    fun startBatchProbe(autoSelect: Boolean) {
+        cancelBatch(cancelRunningJob = true)
+        val batchId = autoSelectCoordinator.beginBatch()
         val snapshot = repository.endpointSnapshot()
         state = EndpointDialogState(endpoints = snapshot)
-        snapshot.apiEndpoints.forEach { endpoint ->
-            launch {
-                val probe = runCatching { repository.probeApiEndpoint(endpoint.url) }
-                    .getOrElse { EndpointProbeUi(url = endpoint.url, success = false) }
-                updateApiProbe(probe)
+        retestingAll = autoSelect
+        batchJob = coroutineScope.launch {
+            try {
+                val apiDeferreds = snapshot.apiEndpoints.map { endpoint ->
+                    async {
+                        val probe = try {
+                            repository.probeApiEndpoint(endpoint.url)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            EndpointProbeUi(url = endpoint.url, success = false)
+                        }
+                        updateApiProbe(probe)
+                        probe
+                    }
+                }
+                val imageDeferreds = snapshot.imageEndpoints.map { endpoint ->
+                    async {
+                        val probe = try {
+                            repository.probeImageEndpoint(endpoint.url)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            EndpointProbeUi(url = endpoint.url, success = false)
+                        }
+                        updateImageProbe(probe)
+                        probe
+                    }
+                }
+                val apiResults = apiDeferreds.awaitAll()
+                val imageResults = imageDeferreds.awaitAll()
+                if (!autoSelect || !autoSelectCoordinator.isActive(batchId) || !show) return@launch
+                val latestSnapshot = repository.endpointSnapshot()
+                val measuredState = latestSnapshot.copy(
+                    apiEndpoints = apiResults,
+                    imageEndpoints = imageResults,
+                )
+                val best = measuredState.selectBestEndpoints()
+                val plan = measuredState.planAutoSelect(best)
+                val apiChanged = plan.switchApiTo != null &&
+                    repository.useApiEndpoint(plan.switchApiTo) is JmxResult.Success
+                val apiFailed = plan.switchApiTo != null && !apiChanged
+                val imageChanged = if (plan.switchImageTo != null) {
+                    repository.useImageHost(plan.switchImageTo)
+                    onImageHostChanged()
+                    true
+                } else {
+                    false
+                }
+                if (apiChanged || imageChanged) {
+                    refreshSelection()
+                }
+                val summary = if (apiFailed) {
+                    if (imageChanged) "已切换最优图片源，API 线路切换失败" else "API 线路切换失败，已保留原节点"
+                } else {
+                    plan.message
+                }
+                Toast.makeText(context, summary, Toast.LENGTH_SHORT).show()
+            } finally {
+                if (autoSelectCoordinator.isActive(batchId)) {
+                    retestingAll = false
+                }
             }
         }
-        snapshot.imageEndpoints.forEach { endpoint ->
-            launch {
-                val probe = runCatching { repository.probeImageEndpoint(endpoint.url) }
-                    .getOrElse { EndpointProbeUi(url = endpoint.url, success = false) }
-                updateImageProbe(probe)
-            }
+    }
+
+    LaunchedEffect(show, repository) {
+        if (show) {
+            startBatchProbe(autoSelect = false)
+        } else {
+            cancelBatch(cancelRunningJob = true)
         }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { cancelBatch(cancelRunningJob = true) }
     }
 
     WindowDialog(
         show = show,
         title = "线路与图源",
         summary = "选择线路后立即生效。",
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            cancelBatch(cancelRunningJob = true)
+            onDismiss()
+        },
     ) {
         Box(
             modifier = Modifier
@@ -432,11 +527,13 @@ private fun EndpointSelectionDialog(
             EndpointOptions(
                 state = state,
                 repository = repository,
-                onRefresh = { refreshKey++ },
+                onRefresh = { startBatchProbe(autoSelect = true) },
                 onSelectionChanged = ::refreshSelection,
                 onImageHostChanged = onImageHostChanged,
                 onProbeApi = ::probeApi,
                 onProbeImage = ::probeImage,
+                retestingAll = retestingAll,
+                onManualSelection = { cancelBatch(cancelRunningJob = false) },
             )
         }
     }
@@ -452,6 +549,8 @@ internal fun EndpointOptions(
     onProbeApi: (String) -> Unit,
     onProbeImage: (String) -> Unit,
     modifier: Modifier = Modifier,
+    retestingAll: Boolean = false,
+    onManualSelection: () -> Unit = {},
 ) {
     val endpoints = state.endpoints
     Column(
@@ -460,6 +559,12 @@ internal fun EndpointOptions(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        TextButton(
+            text = "全部重新测速",
+            enabled = !retestingAll,
+            onClick = onRefresh,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+        )
         EndpointSectionTitle("API 线路", "${endpoints.apiEndpoints.size} 条")
         Text(
             text = "API 测速是独立 /setting 探测，不能代表漫画接口、业务排队、图片下载及还原速度。",
@@ -474,6 +579,7 @@ internal fun EndpointOptions(
             probe = null,
             onProbe = null,
             onClick = {
+                onManualSelection()
                 repository.useAutomaticApi()
                 onSelectionChanged()
             },
@@ -486,6 +592,7 @@ internal fun EndpointOptions(
                 probe = endpoint,
                 onProbe = { onProbeApi(endpoint.url) },
                 onClick = {
+                    onManualSelection()
                     if (repository.useApiEndpoint(endpoint.url) is JmxResult.Success) {
                         onSelectionChanged()
                     }
@@ -506,6 +613,7 @@ internal fun EndpointOptions(
             probe = null,
             onProbe = null,
             onClick = {
+                onManualSelection()
                 repository.useAutomaticImageHost()
                 onImageHostChanged()
                 onSelectionChanged()
@@ -519,17 +627,13 @@ internal fun EndpointOptions(
                 probe = endpoint,
                 onProbe = { onProbeImage(endpoint.url) },
                 onClick = {
+                    onManualSelection()
                     repository.useImageHost(endpoint.url)
                     onImageHostChanged()
                     onSelectionChanged()
                 },
             )
         }
-        TextButton(
-            text = "全部重新测速",
-            onClick = onRefresh,
-            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-        )
     }
 }
 
