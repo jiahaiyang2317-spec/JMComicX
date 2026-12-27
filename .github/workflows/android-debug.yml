@@ -2,9 +2,15 @@ name: Android Debug APK
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_prerelease:
+        description: "Publish GitHub pre-release with debug APK asset"
+        type: boolean
+        required: false
+        default: true
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-debug-${{ github.ref }}
@@ -41,10 +47,33 @@ jobs:
       - name: Test and build debug APK
         run: ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon
 
+      - name: Name debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          source version.properties
+          APK="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$APK"
+          mkdir -p artifacts
+          cp "$APK" "artifacts/JMComicX-v${VERSION_NAME}-debug.apk"
+          sha256sum "artifacts/JMComicX-v${VERSION_NAME}-debug.apk" > "artifacts/JMComicX-v${VERSION_NAME}-debug.apk.sha256"
+          echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: JMComicX-debug-${{ github.sha }}
-          path: app/build/outputs/apk/debug/*.apk
+          path: artifacts/*
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish debug pre-release
+        if: inputs.publish_prerelease != false
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION_NAME }}-debug
+          name: JMComicX v${{ env.VERSION_NAME }} (Debug)
+          files: artifacts/*
+          generate_release_notes: true
+          draft: false
+          prerelease: true
