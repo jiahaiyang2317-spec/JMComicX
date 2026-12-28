@@ -25,7 +25,7 @@ internal data class AccountCredentials(
 internal class SecureCredentialStore(
     context: Context,
     private val gson: Gson = Gson(),
-) {
+) : AccountCredentialVault {
     private val applicationContext = context.applicationContext
     private val preferences = applicationContext.getSharedPreferences(
         CREDENTIAL_PREFERENCES,
@@ -35,6 +35,37 @@ internal class SecureCredentialStore(
         LEGACY_SECURE_PREFERENCES,
         Context.MODE_PRIVATE,
     )
+
+    override fun load(accountKey: String): AccountCredentials? {
+        val slotKey = accountSlotKey(accountKey)
+        val stored = preferences.getString(slotKey, null) ?: return null
+        val decrypted = runCatching { decryptCredentials(stored) }.getOrNull() ?: return null
+        return parseCredentials(decrypted)
+    }
+
+    override fun has(accountKey: String): Boolean =
+        preferences.contains(accountSlotKey(accountKey))
+
+    override fun save(accountKey: String, credentials: AccountCredentials): Boolean {
+        if (accountKey.isBlank() || credentials.username.isBlank() || credentials.password.isBlank()) return false
+        val encrypted = runCatching { encryptCredentials(gson.toJson(credentials)) }.getOrNull() ?: return false
+        return runCatching {
+            preferences.edit(commit = true) {
+                putString(accountSlotKey(accountKey), encrypted)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    override fun remove(accountKey: String) {
+        if (accountKey.isBlank()) return
+        runCatching {
+            preferences.edit { remove(accountSlotKey(accountKey)) }
+        }
+    }
+
+    private fun accountSlotKey(accountKey: String): String =
+        "$MULTI_CREDENTIAL_KEY_PREFIX${safeAccountAvatarHash(accountKey)}"
 
     fun load(): AccountCredentials? {
         preferences.getString(CREDENTIAL_KEY, null)?.let { stored ->
@@ -276,6 +307,7 @@ private fun Throwable.isKeyPermanentlyInvalidated(): Boolean =
 
 private const val CREDENTIAL_PREFERENCES = "jmx_account_credentials"
 private const val CREDENTIAL_KEY = "account"
+private const val MULTI_CREDENTIAL_KEY_PREFIX = "account_slot_"
 private const val LEGACY_MIGRATION_COMPLETE_KEY = "legacy_migration_complete"
 private const val KEYSTORE_UNUSABLE_KEY = "keystore_unusable"
 private const val SOFTWARE_KEY_KEY = "local_key"

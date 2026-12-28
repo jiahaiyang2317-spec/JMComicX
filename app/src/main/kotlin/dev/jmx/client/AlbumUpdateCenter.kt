@@ -170,6 +170,14 @@ internal class AlbumUpdateCenter(
         publish()
     }
 
+    /** Clears previous account's favorite membership and scan throttle so badge reloads cleanly after switching. */
+    suspend fun resetForAccountSwitch() = withContext(Dispatchers.IO) {
+        _favoriteAlbumIds.value = emptySet()
+        lastAttemptAt = 0L
+        lastAttemptScope = null
+        loadSnapshot()
+    }
+
     private fun publish(force: Boolean = true) {
         synchronized(publishLock) {
             val now = System.nanoTime()

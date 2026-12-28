@@ -1,30 +1,45 @@
 package dev.jmx.client
 
 import android.content.Context
+import androidx.annotation.Keep
 import androidx.core.content.edit
 import com.google.gson.Gson
+import com.google.gson.annotations.SerializedName
 import com.github.houbb.opencc4j.util.ZhConverterUtil
 import dev.jmx.client.core.api.UserProfile
 import dev.jmx.client.core.result.JmxError
 import dev.jmx.client.core.result.JmxResult
 import dev.jmx.client.core.runtime.JmxCore
+import java.io.File
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+@Keep
 internal data class AccountProfile(
+    @SerializedName("id")
     val id: Int?,
+    @SerializedName("username")
     val username: String,
+    @SerializedName("email")
     val email: String?,
+    @SerializedName("avatar")
     val avatar: String?,
+    @SerializedName("level")
     val level: Int?,
+    @SerializedName("levelName")
     val levelName: String?,
+    @SerializedName("currentLevelExp")
     val currentLevelExp: Int?,
+    @SerializedName("nextLevelExp")
     val nextLevelExp: Int?,
+    @SerializedName("expPercent")
     val expPercent: Double?,
+    @SerializedName("currentFavoriteCount")
     val currentFavoriteCount: Int?,
+    @SerializedName("maxFavoriteCount")
     val maxFavoriteCount: Int?,
+    @SerializedName("coin")
     val coin: Int?,
 )
 
@@ -32,35 +47,137 @@ internal class AccountRepository(
     context: Context,
     private val core: JmxCore,
     private val gson: Gson = Gson(),
+    credentialVault: AccountCredentialVault? = null,
+    multiAccountStore: MultiAccountStateStore? = null,
 ) {
-    private val preferences = context.applicationContext.getSharedPreferences(
+    private val appContext = context.applicationContext
+    private val preferences = appContext.getSharedPreferences(
         ACCOUNT_PREFERENCES,
         Context.MODE_PRIVATE,
     )
-    private val credentialStore = SecureCredentialStore(context, gson)
-    private val authenticationMutex = Mutex()
+    private val settingsPreferences = appContext.getSharedPreferences(
+        SETTINGS_PREFERENCES,
+        Context.MODE_PRIVATE,
+    )
+    private val credentialStore = SecureCredentialStore(appContext, gson)
+    private val vault: AccountCredentialVault = credentialVault ?: credentialStore
+    private val stateStore: MultiAccountStateStore = multiAccountStore ?: SharedPreferencesMultiAccountStateStore(
+        appContext.getSharedPreferences(MULTI_ACCOUNT_PREFERENCES, Context.MODE_PRIVATE),
+        gson,
+    )
     private val authenticationGeneration = java.util.concurrent.atomic.AtomicLong(0L)
-    private val identityLock = Any()
     private val recoveryGuard = SessionRecoveryGuard()
 
+    private val coordinator = MultiAccountSessionCoordinator(
+        stateStore = stateStore,
+        credentialVault = vault,
+        readLiveCookies = { core.sessionManager.cookies() },
+        readLiveSessionEndpoint = { core.endpointManager.sessionEndpoint()?.toString() },
+        applyLiveSession = { cookies, sessionEndpoint ->
+            core.sessionManager.replaceCookies(cookies)
+            if (!sessionEndpoint.isNullOrBlank()) {
+                val applied = core.endpointManager.useSessionEndpoint(sessionEndpoint)
+                if (applied is JmxResult.Failure) {
+                    core.endpointManager.clearSessionEndpoint()
+                }
+            } else {
+                core.endpointManager.clearSessionEndpoint()
+            }
+        },
+        clearLiveSession = { core.userApi.logout() },
+        bumpSessionGeneration = { authenticationGeneration.incrementAndGet() },
+        currentGeneration = { authenticationGeneration.get() },
+        persistActiveProfile = { profile, lastUser ->
+            if (profile != null) {
+                preferences.edit {
+                    putString(ACCOUNT_PROFILE_KEY, gson.toJson(profile))
+                    if (!lastUser.isNullOrBlank()) {
+                        putString(ACCOUNT_LAST_USERNAME_KEY, lastUser)
+                    }
+                }
+            } else {
+                preferences.edit { remove(ACCOUNT_PROFILE_KEY) }
+            }
+        },
+        deleteOrphanAvatar = { fileName ->
+            runCatching {
+                val safeName = fileName.takeIf { it.isNotBlank() && !it.contains('/') && !it.contains('\\') }
+                    ?: return@runCatching
+                val file = File(appContext.filesDir, safeName)
+                if (file.isFile && file.exists()) file.delete()
+            }
+        },
+    )
+
+    private fun ensureLegacyMigrated() {
+        runCatching {
+            val env = stateStore.load()
+            if (env.migrationComplete) return
+            val legacyProfile = cachedProfile()
+            val legacyCreds = runCatching { credentialStore.load() }.getOrNull()
+            val legacyAvatar = settingsPreferences.getString(LEGACY_GLOBAL_AVATAR_KEY, null)
+                ?.takeIf { it.isNotBlank() }
+            coordinator.migrateLegacyIfNeeded(
+                legacyProfile = legacyProfile,
+                legacyCredentials = legacyCreds,
+                legacyAvatarFileName = legacyAvatar,
+            )
+        }
+    }
+
     /**
-     * 冷启动时立即可用的登录态。
-     *
-     * 判据从"有 AVS Cookie"放宽为"有 AVS Cookie **或**本地留有凭据"。
-     * AVS 只是传输层的会话票据：服务端过期、域名表换代、某个响应带来一条删除指令，
-     * 都会让它消失，而这些都不代表用户退出了登录。原来只要 AVS 不在冷启动就当未登录，
-     * 于是"划掉后台再进来点收藏"必然弹登录框——即使凭据还在本地，
-     * [withSessionRecovery] 本来完全有能力在后台悄悄换回一个新会话。
-     * 现在把凭据当作持久身份、AVS 当作可再生的票据：先按已登录渲染，
-     * 真发请求时若确实失效，恢复逻辑会重登一次，用户看不到中断。
+     * 冷启动时立即可用的登录态（同步、不触碰 AndroidKeyStore）。
      */
     fun restore(): AccountProfile? {
+        val env = stateStore.load()
+        if (env.migrationComplete) {
+            val active = coordinator.activeAccount() ?: return null
+            if (!core.sessionManager.hasAvs() && !coordinator.hasCredentialsForActive()) return null
+            return active.profile
+        }
         if (!core.sessionManager.hasAvs() && !credentialStore.hasCredentials()) return null
         return cachedProfile()
     }
 
-    /** 本地是否留有可静默重登的凭据。界面用它判断"会话还在恢复中"值不值得等，而不是直接弹登录框。 */
-    fun hasStoredCredentials(): Boolean = credentialStore.hasCredentials()
+    /** 本地是否留有可静默重登的凭据。 */
+    fun hasStoredCredentials(): Boolean {
+        val env = stateStore.load()
+        return if (env.migrationComplete) {
+            coordinator.hasCredentialsForActive()
+        } else {
+            credentialStore.hasCredentials()
+        }
+    }
+
+    fun savedAccounts(): List<StoredAccountSnapshot> = coordinator.listAccounts()
+
+    fun activeAccountKey(): String? = coordinator.activeAccountKey()
+
+    fun currentCustomAvatarFileName(): String? {
+        val env = stateStore.load()
+        if (env.migrationComplete) {
+            return if (env.activeAccountKey != null) {
+                coordinator.activeAccount()?.customAvatarFileName
+            } else {
+                settingsPreferences.getString(LOGGED_OUT_AVATAR_KEY, null)?.takeIf { it.isNotBlank() }
+            }
+        }
+        return settingsPreferences.getString(LEGACY_GLOBAL_AVATAR_KEY, null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun updateCustomAvatarFileName(fileName: String?) {
+        val normalized = fileName?.takeIf { it.isNotBlank() }
+        val env = stateStore.load()
+        if (env.activeAccountKey != null) {
+            coordinator.updateActiveCustomAvatar(normalized)
+        } else {
+            val targetKey = if (env.migrationComplete) LOGGED_OUT_AVATAR_KEY else LEGACY_GLOBAL_AVATAR_KEY
+            settingsPreferences.edit {
+                if (normalized == null) remove(targetKey)
+                else putString(targetKey, normalized)
+            }
+        }
+    }
 
     private fun cachedProfile(): AccountProfile? {
         val encoded = preferences.getString(ACCOUNT_PROFILE_KEY, null) ?: return null
@@ -72,41 +189,100 @@ internal class AccountRepository(
     fun lastUsername(): String = preferences.getString(ACCOUNT_LAST_USERNAME_KEY, "").orEmpty()
 
     fun update(profile: AccountProfile) {
-        preferences.edit { putString(ACCOUNT_PROFILE_KEY, gson.toJson(profile)) }
+        coordinator.updateActiveProfile(profile)
+    }
+
+    private suspend fun authenticateViaCore(
+        username: String,
+        password: String,
+    ): JmxResult<AuthenticatedSessionPayload> = withContext(Dispatchers.IO) {
+        core.initializer.initialize()
+        when (val result = core.userApi.authenticateIsolated(username, password)) {
+            is JmxResult.Failure -> result
+            is JmxResult.Success -> {
+                val profile = result.value.session.profile?.toAccountProfile()
+                    ?: return@withContext JmxResult.Failure(JmxError.Schema("登录成功但响应缺少用户资料"))
+                JmxResult.Success(
+                    AuthenticatedSessionPayload(
+                        profile = profile,
+                        cookies = result.value.cookies,
+                        sessionEndpoint = result.value.sessionEndpoint,
+                    ),
+                )
+            }
+        }
     }
 
     suspend fun login(username: String, password: String): JmxResult<AccountProfile> =
-        authenticationMutex.withLock {
-            loginLocked(AccountCredentials(username.trim(), password), persistCredentials = true)
+        withContext(Dispatchers.IO) {
+            ensureLegacyMigrated()
+            coordinator.loginAndActivate(
+                username = username,
+                password = password,
+                authenticate = ::authenticateViaCore,
+            )
         }
+
+    suspend fun switchToAccount(accountKey: String): SwitchAccountResult =
+        withContext(Dispatchers.IO) {
+            ensureLegacyMigrated()
+            coordinator.switchToAccount(
+                targetAccountKey = accountKey,
+                authenticate = ::authenticateViaCore,
+            )
+        }
+
+    suspend fun removeAccount(accountKey: String): LogoutResult =
+        withContext(Dispatchers.IO) {
+            ensureLegacyMigrated()
+            val result = coordinator.removeAccount(
+                targetAccountKey = accountKey,
+                authenticate = ::authenticateViaCore,
+            )
+            if (result.nextProfile == null && coordinator.listAccounts().isEmpty()) {
+                credentialStore.clear()
+            }
+            result
+        }
+
+    suspend fun logoutCurrent(): LogoutResult = withContext(Dispatchers.IO) {
+        ensureLegacyMigrated()
+        val activeKey = coordinator.activeAccountKey()
+        if (activeKey == null) {
+            core.userApi.logout()
+            credentialStore.clear()
+            authenticationGeneration.incrementAndGet()
+            preferences.edit { remove(ACCOUNT_PROFILE_KEY) }
+            return@withContext LogoutResult(
+                exitedUsername = null,
+                nextProfile = null,
+                nextAvatarFileName = null,
+                nextAccountKey = null,
+            )
+        }
+        removeAccount(activeKey)
+    }
 
     /**
      * 拉起一个真正可用的会话，并返回登录态资料。
-     *
-     * 与 [restore] 的分工：[restore] 只回答"界面该不该按已登录渲染"（同步、不联网），
-     * 这里还要保证 AVS 真的在——冷启动时它可能已经没了，若等到用户点进收藏再靠 401 补登录，
-     * 那一次点击就要多背一个登录往返。有 AVS 时不做任何网络动作，热启动路径不受影响。
+     * 冷启动时会在 IO 线程安全完成老单账号数据迁移。
      */
     suspend fun restoreSession(): AccountProfile? = withContext(Dispatchers.IO) {
+        ensureLegacyMigrated()
         val expectedGeneration = authenticationGeneration.get()
         if (core.sessionManager.hasAvs()) return@withContext restore()
-        authenticationMutex.withLock {
-            if (authenticationGeneration.get() != expectedGeneration || core.sessionManager.hasAvs()) return@withLock restore()
-            val credentials = credentialStore.load() ?: return@withLock restore()
-            if (authenticationGeneration.get() != expectedGeneration) return@withLock restore()
-            val login = loginLocked(credentials, persistCredentials = true, expectedGeneration = expectedGeneration)
-            (login as? JmxResult.Success)?.value ?: restore()
+        coordinator.getAuthenticationMutex().withLock {
+            if (authenticationGeneration.get() != expectedGeneration || core.sessionManager.hasAvs()) {
+                return@withLock restore()
+            }
+            coordinator.recoverActiveSessionLocked(expectedGeneration, ::authenticateViaCore)
+            restore()
         }
     }
+
     /**
-     * 执行 [block]，若失败原因是会话失效则重新登录并重试一次。
-     *
-     * @param treatEmptyDataAsSessionLoss 是否把 [JmxError.EmptyData] 也当作会话失效的信号。
-     *   签到接口（/daily）在会话过期时并不回 401，而是回 `code=200` + 空 data，
-     *   与"当期确实没有活动"长得一模一样，因此默认不认它——收藏夹为空之类的正常空结果
-     *   不该触发重登。只有本来就必须带登录态、且空载荷几乎只可能是掉登录的调用才打开。
-     *   同一个登录态短时只验证一次空载荷，仍为空则保留未确认失败，
-     *   冷却期后可重新恢复，避免会话后来过期却永久被跳过。
+     * 执行 [block]，若失败原因是会话失效则使用当前活跃账号凭据重登，
+     * 并将续签后的新 AVS 与 sessionEndpoint 同步回写多账号快照。
      */
     suspend fun <T> withSessionRecovery(
         treatEmptyDataAsSessionLoss: Boolean = false,
@@ -114,60 +290,43 @@ internal class AccountRepository(
         block: suspend () -> JmxResult<T>,
     ): JmxResult<T> = boundedSessionRequest(
         generation = authenticationGeneration::get,
-        mutex = authenticationMutex,
+        mutex = coordinator.getAuthenticationMutex(),
         guard = recoveryGuard,
         recover = { expected ->
-            val credentials = withContext(Dispatchers.IO) { credentialStore.load() }
-            if (credentials == null || authenticationGeneration.get() != expected) RecoveryLogin.Skipped
-            else when (val login = loginLocked(credentials, persistCredentials = true, expectedGeneration = expected)) {
-                is JmxResult.Success -> RecoveryLogin.Recovered
-                is JmxResult.Failure -> RecoveryLogin.Failed(login)
-            }
+            withContext(Dispatchers.IO) { ensureLegacyMigrated() }
+            coordinator.recoverActiveSessionLocked(expected, ::authenticateViaCore)
         },
         treatEmptyDataAsSessionLoss = treatEmptyDataAsSessionLoss,
         allowRecovery = allowRecovery,
         block = block,
     )
-    private suspend fun loginLocked(
-        credentials: AccountCredentials,
-        persistCredentials: Boolean,
-        expectedGeneration: Long = authenticationGeneration.get(),
-    ): JmxResult<AccountProfile> = withContext(Dispatchers.IO) {
-            val username = credentials.username.trim()
-            val password = credentials.password
-            core.initializer.initialize()
-            when (val result = core.userApi.login(username, password)) {
-                is JmxResult.Success -> {
-                    val profile = result.value.profile?.toAccountProfile()
-                    if (profile == null) {
-                        core.userApi.logout()
-                        JmxResult.Failure(JmxError.Schema("登录成功但响应缺少用户资料"))
-                    } else {
-                        synchronized(identityLock) {
-                            if (authenticationGeneration.get() != expectedGeneration) {
-                                core.userApi.logout()
-                                JmxResult.Failure(JmxError.Api(401, "账号操作已取消，请重新登录"))
-                            } else {
-                                update(profile)
-                                preferences.edit { putString(ACCOUNT_LAST_USERNAME_KEY, username) }
-                                if (persistCredentials) credentialStore.save(AccountCredentials(username, password))
-                                authenticationGeneration.incrementAndGet()
-                                JmxResult.Success(profile)
-                            }
-                        }
+
+    fun logout() {
+        ensureLegacyMigrated()
+        val activeKey = coordinator.activeAccountKey()
+        if (activeKey != null) {
+            val env = stateStore.load()
+            val removal = removeAccountSnapshot(env, activeKey)
+            stateStore.save(removal.envelope)
+            vault.remove(activeKey)
+            if (removal.removed != null && !isAvatarFileReferenced(removal.removed.customAvatarFileName, removal.envelope.accounts)) {
+                removal.removed.customAvatarFileName?.let { fileName ->
+                    runCatching {
+                        val file = File(appContext.filesDir, fileName)
+                        if (file.isFile && file.exists()) file.delete()
                     }
                 }
-                is JmxResult.Failure -> result
             }
         }
-
-    fun logout() = synchronized(identityLock) {
         core.userApi.logout()
         credentialStore.clear()
         authenticationGeneration.incrementAndGet()
         preferences.edit { remove(ACCOUNT_PROFILE_KEY) }
     }
 }
+
+private const val LEGACY_GLOBAL_AVATAR_KEY = "custom_avatar_file_name"
+private const val LOGGED_OUT_AVATAR_KEY = "logged_out_custom_avatar_file_name"
 
 internal fun JmxError.requiresSessionRecovery(): Boolean = when (this) {
     is JmxError.Http -> code == 401
