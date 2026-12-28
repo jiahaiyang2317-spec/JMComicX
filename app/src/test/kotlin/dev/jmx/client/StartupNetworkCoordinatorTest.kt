@@ -26,7 +26,16 @@ class StartupNetworkCoordinatorTest {
             shouldRunAutoSpeedTest(
                 enabled = true,
                 lastRunAtMillis = base,
-                nowMillis = base + AUTO_SPEED_TEST_COOLDOWN_MS,
+                nowMillis = base + 1_000L,
+                forceRunForAppOpen = true,
+            ),
+        )
+        assertFalse(
+            shouldRunAutoSpeedTest(
+                enabled = false,
+                lastRunAtMillis = 0L,
+                nowMillis = base,
+                forceRunForAppOpen = true,
             ),
         )
     }
@@ -102,7 +111,7 @@ class StartupNetworkCoordinatorTest {
             formatStartupSummaryNotice(StartupApiDecision.SwitchTo("https://b", 118L), AutoCheckInResult.COMPLETED),
         )
         assertEquals(
-            "当前线路最佳 (95ms) · 今日已签到",
+            "当前线路最优 (95ms) · 今日已签到",
             formatStartupSummaryNotice(StartupApiDecision.KeepCurrentOptimal("https://a", 95L), AutoCheckInResult.ALREADY_SIGNED),
         )
         assertNull(formatStartupSummaryNotice(null, AutoCheckInResult.FAILED))
