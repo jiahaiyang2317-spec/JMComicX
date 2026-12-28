@@ -302,47 +302,59 @@ internal class AppUpdateManager(
         val targetFile = File(updatesDir, "JMComicX-v$safeVersion.apk")
         val partFile = File(updatesDir, "JMComicX-v$safeVersion.apk.part")
 
-        var lastError: Throwable? = null
+        var lastNetworkError: String? = null
+        var lastParseError: String? = null
+        var lastMismatchError: String? = null
         var succeeded = false
         for (url in orderedCandidates) {
             currentCoroutineContext().ensureActive()
             try {
                 streamApkToFile(url, partFile)
+                val validationError = validateDownloadedApk(partFile)
+                if (validationError != null) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { partFile.delete() }
+                    when (validationError) {
+                        is ApkValidationError.Network -> lastNetworkError = validationError.message
+                        is ApkValidationError.InvalidApk -> lastParseError = validationError.message
+                        is ApkValidationError.SignatureOrPackageMismatch -> lastMismatchError = validationError.message
+                    }
+                    Log.w(UPDATE_LOG_TAG, "candidate validation failed: $url -> $validationError")
+                    continue
+                }
+                val moved = withContext(Dispatchers.IO) {
+                    if (targetFile.exists()) targetFile.delete()
+                    partFile.renameTo(targetFile) && targetFile.isFile && targetFile.length() > 0L
+                }
+                if (!moved) {
+                    lastParseError = "安装包写入失败，请检查剩余存储空间"
+                    continue
+                }
                 succeeded = true
                 break
             } catch (cancelled: CancellationException) {
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { partFile.delete() }
                 throw cancelled
+            } catch (error: ApkValidationException) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { partFile.delete() }
+                currentCoroutineContext().ensureActive()
+                lastParseError = error.message
+                Log.w(UPDATE_LOG_TAG, "candidate returned non-APK response: $url", error)
             } catch (error: Throwable) {
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { partFile.delete() }
                 currentCoroutineContext().ensureActive()
                 Log.w(UPDATE_LOG_TAG, "download attempt failed: $url", error)
-                lastError = error
+                lastNetworkError = error.message ?: error.javaClass.simpleName
             }
         }
 
         if (!succeeded) {
-            throw lastError ?: IOException("所有下载线路均不可用，请稍后重试或改用浏览器下载。")
-        }
-
-        val moved = withContext(Dispatchers.IO) {
-            if (targetFile.exists()) targetFile.delete()
-            partFile.renameTo(targetFile) && targetFile.isFile && targetFile.length() > 0L
-        }
-        if (!moved) {
-            throw IOException("安装包写入失败，请检查设备剩余存储空间后重试。")
-        }
-
-        val validApk = withContext(Dispatchers.IO) {
-            val archiveInfo = applicationContext.packageManager.getPackageArchiveInfo(
-                targetFile.absolutePath,
-                PackageManager.PackageInfoFlags.of(0),
+            throw IOException(
+                classifyUpdateDownloadFailure(
+                    lastNetworkError = lastNetworkError,
+                    lastParseError = lastParseError,
+                    lastMismatchError = lastMismatchError,
+                ),
             )
-            archiveInfo != null && archiveInfo.packageName == applicationContext.packageName
-        }
-        if (!validApk) {
-            withContext(Dispatchers.IO) { targetFile.delete() }
-            throw IOException("下载的文件校验未通过（不是有效的 JMComicX 安装包），请重试或改用浏览器下载。")
         }
 
         val needsPermission = !applicationContext.packageManager.canRequestPackageInstalls()
@@ -353,6 +365,42 @@ internal class AppUpdateManager(
             ),
         )
     }
+
+    private suspend fun validateDownloadedApk(file: File): ApkValidationError? = withContext(Dispatchers.IO) {
+        if (!file.isFile || file.length() <= 4L) {
+            return@withContext ApkValidationError.InvalidApk("文件为空或过小")
+        }
+        val header = ByteArray(4)
+        val readCount = runCatching {
+            file.inputStream().use { it.read(header) }
+        }.getOrDefault(0)
+        if (!hasZipApkMagicHeader(header, readCount)) {
+            return@withContext ApkValidationError.InvalidApk("文件头不是有效的 ZIP/APK 格式（PK）")
+        }
+        val pm = applicationContext.packageManager
+        val flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+        val archiveInfo = pm.getPackageArchiveInfo(file.absolutePath, flags)
+            ?: return@withContext ApkValidationError.InvalidApk("系统无法解析该 APK 文件")
+        val installedInfo = runCatching {
+            pm.getPackageInfo(applicationContext.packageName, flags)
+        }.getOrNull()
+        val installedSigners = installedInfo?.signingInfo?.let { info ->
+            val certs = if (info.hasMultipleSigners()) info.apkContentsSigners else info.signingCertificateHistory
+            certs.orEmpty().map { sha256Hex(it.toByteArray()) }.toSet()
+        }.orEmpty()
+        val archiveSigners = archiveInfo.signingInfo?.let { info ->
+            val certs = if (info.hasMultipleSigners()) info.apkContentsSigners else info.signingCertificateHistory
+            certs.orEmpty().map { sha256Hex(it.toByteArray()) }.toSet()
+        }.orEmpty()
+        verifyApkPackageAndSigners(
+            expectedPackageName = applicationContext.packageName,
+            archivePackageName = archiveInfo.packageName,
+            installedSignersSha256 = installedSigners,
+            archiveSignersSha256 = archiveSigners,
+        )
+    }
+
+    private class ApkValidationException(message: String) : IOException(message)
 
     private suspend fun streamApkToFile(url: String, destination: File) = withContext(Dispatchers.IO) {
         val request = Request.Builder()
@@ -365,12 +413,18 @@ internal class AppUpdateManager(
             val response = call.execute()
             response.use { res ->
                 if (!res.isSuccessful) {
-                    throw IOException("下载请求返回 HTTP ${res.code}")
+                    throw IOException("HTTP ${res.code}")
+                }
+                val contentType = res.header("Content-Type")
+                if (isLikelyNonApkContentType(contentType)) {
+                    throw ApkValidationException("响应类型为非安装包 ($contentType)")
                 }
                 val body = res.body
                 val totalBytes = body.contentLength()
                 var downloadedBytes = 0L
                 var lastReportAtMillis = 0L
+                val firstChunk = ByteArray(4)
+                var headerBytesRead = 0
                 _state.value = _state.value.copy(
                     phase = AppUpdatePhase.Downloading(downloadedBytes = 0L, totalBytes = totalBytes),
                 )
@@ -381,6 +435,14 @@ internal class AppUpdateManager(
                             currentCoroutineContext().ensureActive()
                             val read = input.read(buffer)
                             if (read == -1) break
+                            if (headerBytesRead < 4) {
+                                val take = minOf(read, 4 - headerBytesRead)
+                                System.arraycopy(buffer, 0, firstChunk, headerBytesRead, take)
+                                headerBytesRead += take
+                                if (headerBytesRead == 4 && !hasZipApkMagicHeader(firstChunk, 4)) {
+                                    throw ApkValidationException("下载流头部不是有效 APK（PK）")
+                                }
+                            }
                             output.write(buffer, 0, read)
                             downloadedBytes += read
                             val now = System.currentTimeMillis()
@@ -398,7 +460,13 @@ internal class AppUpdateManager(
                     }
                 }
                 if (downloadedBytes <= 0L) {
-                    throw IOException("下载内容为空")
+                    throw ApkValidationException("下载内容为空")
+                }
+                if (totalBytes > 0L && downloadedBytes != totalBytes) {
+                    throw IOException("下载不完整 ($downloadedBytes/$totalBytes)")
+                }
+                if (headerBytesRead < 4 || !hasZipApkMagicHeader(firstChunk, headerBytesRead)) {
+                    throw ApkValidationException("下载文件头不是有效 APK（PK）")
                 }
                 _state.value = _state.value.copy(
                     phase = AppUpdatePhase.Downloading(
