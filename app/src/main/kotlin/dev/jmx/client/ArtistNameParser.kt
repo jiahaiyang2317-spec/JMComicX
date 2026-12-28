@@ -44,8 +44,8 @@ internal object ArtistNameParser {
         val seenKeys = LinkedHashSet<String>()
         val result = ArrayList<String>()
         for (raw in rawValues) {
-            if (raw.isNullOrBlank()) continue
-            for (token in splitRegex.split(raw)) {
+            if (!isValidName(raw)) continue
+            for (token in splitRegex.split(raw!!)) {
                 val cleaned = token.trim().replace(whitespaceRegex, " ")
                 if (!isValidName(cleaned)) continue
                 val key = normalizeKey(cleaned)
