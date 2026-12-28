@@ -70,6 +70,7 @@ import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Contacts
 import top.yukonga.miuix.kmp.icon.extended.Download
+import top.yukonga.miuix.kmp.icon.extended.Edit
 import top.yukonga.miuix.kmp.icon.extended.Favorites
 import top.yukonga.miuix.kmp.icon.extended.Info
 import top.yukonga.miuix.kmp.icon.extended.Recent
@@ -100,6 +101,7 @@ internal fun AccountScreen(
     favoriteUpdateCount: Int = 0,
     customAvatarFileName: String? = null,
     onCustomAvatarChanged: (String?) -> Unit = {},
+    onCommentsHistory: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -328,6 +330,11 @@ internal fun AccountScreen(
                         title = "观看历史",
                         startAction = { AccountPreferenceIcon(MiuixIcons.Recent, "观看历史") },
                         onClick = onHistory,
+                    )
+                    ArrowPreference(
+                        title = "我的评论",
+                        startAction = { AccountPreferenceIcon(MiuixIcons.Edit, "我的评论") },
+                        onClick = onCommentsHistory,
                     )
                     ArrowPreference(
                         title = "每日签到",

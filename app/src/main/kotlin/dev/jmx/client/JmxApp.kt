@@ -857,6 +857,7 @@ internal fun JmxApp(
                                             },
                                             onFavorites = { openProtectedAccountPage(JmxRoute.FAVORITES) },
                                             onHistory = { openProtectedAccountPage(JmxRoute.HISTORY) },
+                                            onCommentsHistory = { openProtectedAccountPage(JmxRoute.COMMENTS_HISTORY) },
                                             onDaily = { openProtectedAccountPage(JmxRoute.DAILY) },
                                             onAbout = { navigateAccount(JmxRoute.ABOUT) },
                                             onDownloads = { navigateAccount(JmxRoute.DOWNLOADS) },
@@ -1058,6 +1059,7 @@ internal fun JmxApp(
                                     onLogout = {},
                                     onFavorites = { openProtectedAccountPage(JmxRoute.FAVORITES) },
                                     onHistory = { openProtectedAccountPage(JmxRoute.HISTORY) },
+                                    onCommentsHistory = { openProtectedAccountPage(JmxRoute.COMMENTS_HISTORY) },
                                     onDaily = { openProtectedAccountPage(JmxRoute.DAILY) },
                                     onAbout = { navigateAccount(JmxRoute.ABOUT) },
                                     onDownloads = { navigateAccount(JmxRoute.DOWNLOADS) },
@@ -1065,6 +1067,23 @@ internal fun JmxApp(
                                     onCustomAvatarChanged = { fileName ->
                                         customAvatarFileName = fileName
                                         settingsRepository.setCustomAvatarFileName(fileName)
+                                    },
+                                )
+                                JmxRoute.COMMENTS_HISTORY -> CommentHistoryScreen(
+                                    innerPadding = innerPadding,
+                                    userId = accountProfile?.id,
+                                    onOpenAlbum = { entry ->
+                                        detailRequest = AlbumDetailTransitionRequest(
+                                            album = HomeAlbum(
+                                                id = entry.albumId,
+                                                name = entry.albumTitle.ifBlank { "JM${entry.albumId}" },
+                                                author = entry.author,
+                                                coverUrl = "",
+                                                imageHost = homeRepository.currentImageHost,
+                                            ),
+                                            sourceBounds = null,
+                                            origin = AlbumDetailOrigin.ACCOUNT,
+                                        )
                                     },
                                 )
                                 JmxRoute.THIRD_PARTY -> ThirdPartyListScreen(innerPadding)
@@ -1254,6 +1273,7 @@ internal fun JmxApp(
                         }
                         added
                     },
+                    accountUserId = accountProfile?.id,
                 )
             }
         }

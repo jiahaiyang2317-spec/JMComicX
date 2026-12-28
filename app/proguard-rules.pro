@@ -5,6 +5,9 @@
 -keep class dev.jmx.client.core.download.PersistedChapterDownloadTask { <fields>; }
 -keep class dev.jmx.client.ReaderComicRecord { <fields>; }
 -keep class dev.jmx.client.ReaderComicStateEnvelope { <fields>; }
+-keep class dev.jmx.client.CommentHistoryEntry { <fields>; }
+-keep class dev.jmx.client.AccountCommentState { <fields>; }
+-keep class dev.jmx.client.CommentSafeguardEnvelope { <fields>; }
 
 -keepattributes Signature,*Annotation*
 
