@@ -17,7 +17,7 @@ class FollowedArtistTest {
     fun artistNameParserSplitsMultiFormatsFiltersPlaceholdersAndDedups() {
         assertEquals(
             listOf("Alice", "Bob", "Carol"),
-            ArtistNameParser.parse(" Alice , bob、Carol / 未知作者；暂无 ; unknown | - "),
+            ArtistNameParser.parse(" Alice , Bob、Carol / 未知作者；暂无 ; unknown | - "),
         )
         assertTrue(ArtistNameParser.parse("未知").isEmpty())
         assertTrue(ArtistNameParser.parse("  N/A  ").isEmpty())
@@ -99,7 +99,8 @@ class FollowedArtistTest {
     @Test
     fun throttledCheckerLimitsConcurrencyIsolatesErrorsAndRethrowsCancellation() = runBlocking {
         val artists = (1..5).map { i ->
-            FollowedArtist("a$i", "Artist$i", latestAlbumId = "100")
+            val name = "Artist$i"
+            FollowedArtist(ArtistNameParser.normalizeKey(name), name, latestAlbumId = "100")
         }
         val active = AtomicInteger(0)
         val maxObserved = AtomicInteger(0)
@@ -114,8 +115,8 @@ class FollowedArtistTest {
             maxObserved.updateAndGet { maxOf(it, current) }
             try {
                 delay(15L)
-                if (artist.artistKey == "a2") throw RuntimeException("network boom")
-                if (artist.artistKey == "a3") {
+                if (artist.artistKey == "artist2") throw RuntimeException("network boom")
+                if (artist.artistKey == "artist3") {
                     listOf(AlbumSummary("150", "New3", "Artist3", null))
                 } else {
                     listOf(AlbumSummary("100", "Same", artist.artistName, null))
@@ -128,7 +129,7 @@ class FollowedArtistTest {
         assertEquals(5, summary.checkedCount)
         assertEquals(1, summary.updatedCount)
         assertEquals(1, summary.failedCount)
-        assertTrue(updated.first { it.artistKey == "a3" }.hasNewUpdate)
+        assertTrue(updated.first { it.artistKey == "artist3" }.hasNewUpdate)
 
         // CancellationException MUST propagate cleanly (never swallowed as network failure).
         var caughtCancel = false
