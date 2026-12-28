@@ -1,10 +1,8 @@
 package dev.jmx.client
 
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -104,12 +102,6 @@ internal data class LoginUiFailure(
 internal enum class LoginDialogMode {
     RE_LOGIN,
     ADD_ACCOUNT,
-}
-
-internal tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }
 
 internal fun openExternalUrlSafely(context: Context, url: String) {
