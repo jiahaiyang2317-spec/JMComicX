@@ -17,10 +17,10 @@ class ProtocolStateStoreTest {
     fun persistsVersionAndDistinctHosts() {
         val store = ProtocolStateStore(InMemoryKeyValueStore())
 
-        store.updateApiVersion("2.1.0")
+        store.updateApiVersion("2.1.20")
         store.updateApiHosts(listOf(" https://a.test ", "https://a.test", "b.test"))
 
-        assertEquals("2.1.0", store.apiVersion())
+        assertEquals("2.1.20", store.apiVersion())
         assertEquals(listOf("https://a.test", "b.test"), store.apiHosts())
     }
 
@@ -37,9 +37,9 @@ class ProtocolStateStoreTest {
     fun keepsServerAdvertisedVersionNewerThanBuiltInDefault() {
         val store = ProtocolStateStore(InMemoryKeyValueStore())
 
-        store.updateApiVersion("2.0.31")
+        store.updateApiVersion("2.1.16")
 
-        assertEquals("2.0.31", store.apiVersion())
+        assertEquals("2.1.16", store.apiVersion())
     }
 
     @Test

@@ -23,11 +23,11 @@ class ApiVersionProviderTest {
         val stateStore = ProtocolStateStore(InMemoryKeyValueStore())
         val provider = StoredApiVersionProvider(stateStore)
 
-        assertTrue(provider.update("2.1.0"))
-        assertEquals("2.1.0", provider.current())
-        assertEquals("2.1.0", stateStore.apiVersion())
+        assertTrue(provider.update("2.1.20"))
+        assertEquals("2.1.20", provider.current())
+        assertEquals("2.1.20", stateStore.apiVersion())
         assertFalse(provider.update("bad"))
-        assertEquals("2.1.0", provider.current())
-        assertEquals("2.1.0", stateStore.apiVersion())
+        assertEquals("2.1.20", provider.current())
+        assertEquals("2.1.20", stateStore.apiVersion())
     }
 }

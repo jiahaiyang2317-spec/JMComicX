@@ -78,6 +78,20 @@ class ApiEndpointProberTest {
         assertEquals(1, endpointManager.all().single().failureCount)
     }
 
+    @Test
+    fun probeClientUsesTightDedicatedTimeoutsAndDispatcher() {
+        val prober = ApiEndpointProber(
+            endpointManager = ApiEndpointManager(initialHosts = listOf(healthyServer.url("/").toString())),
+            tokenProvider = fixedTokenProvider()
+        )
+        assertEquals(3_000, prober.probeClient.connectTimeoutMillis)
+        assertEquals(4_000, prober.probeClient.readTimeoutMillis)
+        assertEquals(4_000, prober.probeClient.writeTimeoutMillis)
+        assertEquals(4_000, prober.probeClient.callTimeoutMillis)
+        assertEquals(8, prober.probeClient.dispatcher.maxRequests)
+        assertEquals(2, prober.probeClient.dispatcher.maxRequestsPerHost)
+    }
+
     private fun encryptedSettingResponse(): MockResponse {
         val encrypted = AesEcbPkcs7.encryptStringToBase64(
             plain = """{"jm3_version":"2.0.26","img_host":"https://img.test","app_shunts":[]}""",

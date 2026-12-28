@@ -29,7 +29,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-private const val TEST_HOSTS_GENERATION = "2026-08"
+private const val TEST_HOSTS_GENERATION = "2026-12"
 
 class JmxCoreTest {
     private lateinit var server: MockWebServer
@@ -66,13 +66,13 @@ class JmxCoreTest {
                 retryPolicy = DefaultRetryPolicy(maxAttempts = 1)
             )
         )
-        server.enqueue(encryptedResponse(ts, """{"jm3_version":"2.1.0","img_host":"https://img.test","app_shunts":[]}"""))
+        server.enqueue(encryptedResponse(ts, """{"jm3_version":"2.1.20","img_host":"https://img.test","app_shunts":[]}"""))
 
         val result = kotlinx.coroutines.runBlocking { core.settingApi.fetchSetting() }
 
         assertTrue(result is JmxResult.Success)
-        assertEquals("2.1.0", core.apiVersionProvider.current())
-        assertEquals("2.1.0", core.protocolStateStore.apiVersion())
+        assertEquals("2.1.20", core.apiVersionProvider.current())
+        assertEquals("2.1.20", core.protocolStateStore.apiVersion())
         val recorded = server.takeRequest()
         // 比对不含查询串的路径：setting 会被追加破缓存参数 t（见 ApiRoute.cacheBuster）。
         assertEquals("/setting", recorded.requestUrl!!.encodedPath)

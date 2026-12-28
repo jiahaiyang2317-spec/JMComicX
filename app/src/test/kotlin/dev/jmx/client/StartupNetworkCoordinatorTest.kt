@@ -121,4 +121,27 @@ class StartupNetworkCoordinatorTest {
         }
         assertEquals("2026-12-28", formatLocalDateKey(cal.timeInMillis))
     }
+
+    @Test
+    fun decoupledStartupNotices_formatIndependentlyAndSuppressAlreadySignedSpam() {
+        assertEquals(
+            "已切换最优线路 (118ms)",
+            formatStartupApiNotice(StartupApiDecision.SwitchTo("https://b", 118L)),
+        )
+        assertEquals(
+            "当前线路最优 (96ms)",
+            formatStartupApiNotice(StartupApiDecision.KeepCurrentOptimal("https://a", 96L)),
+        )
+        assertEquals(
+            "API 线路测速失败，已保留当前线路",
+            formatStartupApiNotice(StartupApiDecision.AllFailed),
+        )
+        assertNull(formatStartupApiNotice(null))
+
+        assertEquals("今日自动签到成功", formatAutoCheckInSuccessNotice(AutoCheckInResult.COMPLETED))
+        assertNull(formatAutoCheckInSuccessNotice(AutoCheckInResult.ALREADY_SIGNED))
+        assertNull(formatAutoCheckInSuccessNotice(AutoCheckInResult.NO_ACTIVE_EVENT))
+        assertNull(formatAutoCheckInSuccessNotice(AutoCheckInResult.FAILED))
+        assertNull(formatAutoCheckInSuccessNotice(null))
+    }
 }

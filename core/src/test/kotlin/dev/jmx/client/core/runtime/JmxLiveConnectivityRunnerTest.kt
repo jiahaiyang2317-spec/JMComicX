@@ -15,7 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-private const val TEST_HOSTS_GENERATION = "2026-08"
+private const val TEST_HOSTS_GENERATION = "2026-12"
 
 class JmxLiveConnectivityRunnerTest {
     private lateinit var server: MockWebServer

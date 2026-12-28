@@ -20,7 +20,7 @@ class PublicReadInitializationTest {
         return MockResponse().setBody("""{"code":200,"data":"$cipher"}""")
     }
     private fun core(api: MockWebServer, domain: MockWebServer): JmxCore = JmxCore.create(JmxCoreConfig(
-        keyValueStore = InMemoryKeyValueStore(mapOf("protocol.api.hosts" to api.url("/").toString(), "protocol.api.hosts.generation" to "2026-08")),
+        keyValueStore = InMemoryKeyValueStore(mapOf("protocol.api.hosts" to api.url("/").toString(), "protocol.api.hosts.generation" to "2026-12")),
         apiClock = object : ApiClock { override fun nowSeconds() = 1L }, retryPolicy = DefaultRetryPolicy(maxAttempts = 1),
         domainServerUrls = listOf(domain.url("/").toString())))
 
