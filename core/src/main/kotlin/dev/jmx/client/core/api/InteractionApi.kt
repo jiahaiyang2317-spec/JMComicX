@@ -113,6 +113,9 @@ class InteractionApi(
         val data = when (
             val result = apiClient.requestJson(
                 apiRequest(route) {
+                    if (route == ApiRoute.Comment) {
+                        header(dev.jmx.client.core.network.JmxHttpClient.HEADER_NO_RETRY, "1")
+                    }
                     form()
                 }
             )

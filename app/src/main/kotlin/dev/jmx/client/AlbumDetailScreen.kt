@@ -622,7 +622,7 @@ private fun AlbumDetailScreen(
                     is JmxResult.Success -> {
                         val rejection = result.value.rejectionMessageOrNull()
                         if (rejection != null) {
-                            actionError = rejection
+                            actionError = formatCommentFailureMessage(rejection)
                         } else {
                             showCommentComposer = false
                             replyCommentId = null
@@ -657,7 +657,7 @@ private fun AlbumDetailScreen(
                             replyCommentUsername = null
                             onRequireLogin()
                         } else {
-                            actionError = result.error.toUiMessage()
+                            actionError = formatCommentFailureMessage(result.error.toUiMessage())
                         }
                     }
                 }
@@ -2126,6 +2126,16 @@ internal sealed interface AlbumDetailUiState {
 }
 
 private enum class DetailAccountAction { LIKE, FAVORITE, COMMENT }
+
+internal fun formatCommentFailureMessage(raw: String): String {
+    val trimmed = raw.trim().ifEmpty { "发表失败，请稍后重试" }
+    val isDuplicate = trimmed.contains("重复留言") || trimmed.contains("重複留言")
+    return if (isDuplicate) {
+        "$trimmed\n可先刷新确认是否已发出；若使用共享代理节点，建议切换节点或微调字句后重试。"
+    } else {
+        trimmed
+    }
+}
 
 internal fun ActionResult.rejectionMessageOrNull(): String? {
     val normalizedStatus = status?.trim()?.lowercase()

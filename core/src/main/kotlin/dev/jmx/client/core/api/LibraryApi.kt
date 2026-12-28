@@ -255,6 +255,7 @@ class LibraryApi(
         val data = when (
             val result = apiClient.requestJson(
                 apiRequest(ApiRoute.DailyCheck) {
+                    header(dev.jmx.client.core.network.JmxHttpClient.HEADER_NO_RETRY, "1")
                     form("user_id", userId)
                     form("daily_id", dailyId)
                 }

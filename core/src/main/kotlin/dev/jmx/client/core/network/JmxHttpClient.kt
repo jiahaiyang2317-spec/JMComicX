@@ -41,6 +41,22 @@ class JmxHttpClient(
     private val nonReplayClient by lazy {
         okHttpClient.newBuilder().retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
     }
+    private val routingCallFactory: Call.Factory by lazy {
+        NoRetryStripCallFactory(defaultClient = okHttpClient, noRetryClient = nonReplayClient)
+    }
+
+    companion object {
+        const val HEADER_NO_RETRY = "X-Jmx-No-Retry"
+        private val NON_IDEMPOTENT_ROUTES = setOf(
+            dev.jmx.client.core.protocol.ApiRoute.FavoriteAction,
+            dev.jmx.client.core.protocol.ApiRoute.Comment,
+            dev.jmx.client.core.protocol.ApiRoute.DailyCheck,
+        )
+
+        internal fun isNonIdempotentWrite(request: ApiRequest): Boolean =
+            request.route in NON_IDEMPOTENT_ROUTES ||
+                request.headers.keys.any { it.equals(HEADER_NO_RETRY, ignoreCase = true) }
+    }
 
     fun withCookieJar(cookieJar: CookieJar): JmxHttpClient {
         return JmxHttpClient(
@@ -62,10 +78,12 @@ class JmxHttpClient(
 
     private suspend fun executeSnapshot(request: ApiRequest): JmxResult<RawNetworkResponse> {
         val excludedEndpointUrl = request.excludedEndpointUrl?.toHttpUrlOrNull()
+        val noRetryWrite = isNonIdempotentWrite(request)
         val startedAtMillis = System.currentTimeMillis()
         var lastError: JmxError? = null
         var attempts = 0
-        repeat(retryPolicy.maxAttempts.coerceAtLeast(1)) { attempt ->
+        val maxAttempts = if (noRetryWrite) 1 else retryPolicy.maxAttempts.coerceAtLeast(1)
+        repeat(maxAttempts) { attempt ->
             val baseUrl = when (val current = endpointManager.current(excludedUrl = excludedEndpointUrl)) {
                 is JmxResult.Success -> current.value
                 is JmxResult.Failure -> return current
@@ -91,9 +109,9 @@ class JmxHttpClient(
                     if (decision.shouldFailover) {
                         endpointManager.markFailure(baseUrl, result.error.message)
                     }
-                    // 收藏是 toggle：响应丢失时重放会取消刚刚加入的收藏。
-                    // 不在传输层重试，由调用方重新读取真实收藏态后决定下一步。
-                    if (!decision.shouldRetry || request.route == dev.jmx.client.core.protocol.ApiRoute.FavoriteAction) {
+                    // 非幂等写接口（收藏 toggle、评论/回复、每日签到）不在传输层或应用层重放，
+                    // 防止响应丢失时重复提交导致「勿短时间重复留言」或状态翻转。
+                    if (!decision.shouldRetry || noRetryWrite) {
                         requestMetricsRecorder?.record(
                             RequestMetricRecord(
                                 route = request.route.path,
@@ -157,9 +175,8 @@ class JmxHttpClient(
         val url = buildUrl(baseUrl, apiRequest, token.timestampSeconds).unwrapOrReturn { return it }
         val request = buildRequest(url, apiRequest, token.token, token.tokenParam)
         return try {
-            val client = if (apiRequest.route == dev.jmx.client.core.protocol.ApiRoute.FavoriteAction) nonReplayClient else okHttpClient
             val transportStarted = System.nanoTime()
-            client.newCall(request).awaitConsumedResponse { response ->
+            routingCallFactory.newCall(request).awaitConsumedResponse { response ->
                 requestMetricsRecorder?.stage(apiRequest.route.path, LoadStage.TRANSPORT_HEADERS, System.nanoTime() - transportStarted)
                 val bodyStarted = System.nanoTime()
                 val body = response.body.readBoundedText()
@@ -234,6 +251,9 @@ class JmxHttpClient(
                 builder.header(key, value)
             }
         }
+        if (isNonIdempotentWrite(apiRequest)) {
+            builder.header(HEADER_NO_RETRY, "1")
+        }
         return when (apiRequest.route.method) {
             HttpMethod.Get -> builder.get().build()
             HttpMethod.Post -> {
@@ -261,6 +281,26 @@ class JmxHttpClient(
             is UnknownHostException -> JmxError.Domain("API 域名无法解析", cause = this)
             is IOException -> JmxError.Network("网络请求失败", this)
             else -> JmxError.Unknown(message ?: "未知网络错误", this)
+        }
+    }
+}
+
+/**
+ * Routes requests tagged with [JmxHttpClient.HEADER_NO_RETRY] to [noRetryClient]
+ * (with `retryOnConnectionFailure(false)`), and strips the private header before sending over the wire.
+ * All other requests (including POST read/login endpoints) stay on [defaultClient].
+ */
+internal class NoRetryStripCallFactory(
+    private val defaultClient: Call.Factory,
+    private val noRetryClient: Call.Factory,
+) : Call.Factory {
+    override fun newCall(request: Request): Call {
+        val noRetry = request.header(JmxHttpClient.HEADER_NO_RETRY) != null
+        return if (noRetry) {
+            val cleaned = request.newBuilder().removeHeader(JmxHttpClient.HEADER_NO_RETRY).build()
+            noRetryClient.newCall(cleaned)
+        } else {
+            defaultClient.newCall(request)
         }
     }
 }
