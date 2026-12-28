@@ -50,6 +50,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -353,7 +354,10 @@ private fun AlbumDetailScreen(
     var commentInlineHint by remember(album.id) { mutableStateOf<String?>(null) }
     var commentCooldownUntilMs by remember(accountUserId) { mutableStateOf(0L) }
     var commentCooldownMaxMs by remember(accountUserId) { mutableStateOf(COMMENT_GLOBAL_COOLDOWN_MS) }
+    var commentCooldownIsMeltdown by remember(accountUserId) { mutableStateOf(false) }
     var commentCooldownSeconds by remember(accountUserId) { mutableIntStateOf(0) }
+    var commentDraftText by remember(accountUserId, album.id, replyCommentId) { mutableStateOf("") }
+    var commentDraftLoadedKey by remember(accountUserId, album.id) { mutableStateOf<String?>(null) }
     var recentCommentHistory by remember(accountUserId) { mutableStateOf<List<CommentHistoryEntry>>(emptyList()) }
     var pendingBlockTag by remember(album.id) { mutableStateOf<String?>(null) }
     var inBookshelf by remember(album.id, bookshelfRepository) {
@@ -372,6 +376,17 @@ private fun AlbumDetailScreen(
     val offlineProgress = remember(applicationContext) { OfflineReadingProgressStore(applicationContext) }
     val comicStateStore = remember(applicationContext) { ReaderComicStateStore(applicationContext) }
     val commentSafeguardStore = remember(applicationContext) { CommentSafeguardStore(applicationContext) }
+    val commentDraftStore = remember(applicationContext) { CommentDraftStore(applicationContext) }
+    val followedArtistRepo = remember(applicationContext) { FollowedArtistRepository.get(applicationContext) }
+    val followedArtists by followedArtistRepo.artists.collectAsState()
+    val followedArtistKeys = remember(followedArtists) { followedArtists.map { it.artistKey }.toSet() }
+    val activeDraftKey = remember(accountUserId, album.id, replyCommentId) {
+        commentDraftKey(
+            accountKey = accountUserId?.trim().orEmpty(),
+            albumId = album.id,
+            replyCommentId = replyCommentId,
+        )
+    }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val hapticFeedback = LocalHapticFeedback.current
@@ -400,19 +415,24 @@ private fun AlbumDetailScreen(
         if (uid.isEmpty()) {
             commentCooldownUntilMs = 0L
             commentCooldownMaxMs = COMMENT_GLOBAL_COOLDOWN_MS
+            commentCooldownIsMeltdown = false
             commentCooldownSeconds = 0
             recentCommentHistory = emptyList()
             return@LaunchedEffect
         }
         val saved = commentSafeguardStore.loadAccountState(uid)
+        val effectiveMax = resolveEffectiveMaxDurationMs(saved)
+        val meltdown = isMeltdownState(saved)
         commentCooldownUntilMs = saved.cooldownUntilEpochMs
-        commentCooldownMaxMs = saved.cooldownMaxDurationMs
+        commentCooldownMaxMs = effectiveMax
         recentCommentHistory = saved.history
-        commentCooldownSeconds = computeRemainingCooldownSeconds(
+        val rem = computeRemainingCooldownSeconds(
             cooldownUntilEpochMs = saved.cooldownUntilEpochMs,
-            maxDurationMs = saved.cooldownMaxDurationMs,
+            maxDurationMs = effectiveMax,
             nowMillis = System.currentTimeMillis(),
         )
+        commentCooldownSeconds = rem
+        commentCooldownIsMeltdown = meltdown && rem > 0
     }
 
     // Recompute remaining seconds from real wall-clock deadline (zero drift across backgrounding).
@@ -424,8 +444,30 @@ private fun AlbumDetailScreen(
                 nowMillis = System.currentTimeMillis(),
             )
             commentCooldownSeconds = remaining
-            if (remaining <= 0) break
+            if (remaining <= 0) {
+                commentCooldownIsMeltdown = false
+                break
+            }
             delay(500L)
+        }
+    }
+
+    // Load draft whenever composer opens for a specific (account, album, main|reply) scope.
+    LaunchedEffect(showCommentComposer, activeDraftKey, commentDraftStore) {
+        if (!showCommentComposer) return@LaunchedEffect
+        commentDraftLoadedKey = null
+        commentDraftText = commentDraftStore.load(activeDraftKey)
+        commentDraftLoadedKey = activeDraftKey
+    }
+
+    // Debounce draft persistence (400ms) while editing.
+    LaunchedEffect(showCommentComposer, activeDraftKey, commentDraftText, commentDraftLoadedKey, commentDraftStore) {
+        if (!showCommentComposer || commentDraftLoadedKey != activeDraftKey) return@LaunchedEffect
+        delay(400L)
+        if (commentDraftText.isBlank()) {
+            commentDraftStore.remove(activeDraftKey)
+        } else {
+            commentDraftStore.save(activeDraftKey, commentDraftText)
         }
     }
 
@@ -696,20 +738,22 @@ private fun AlbumDetailScreen(
         )
         if (liveRemaining > 0) {
             commentCooldownSeconds = liveRemaining
-            commentInlineHint = if (commentCooldownMaxMs >= COMMENT_CIRCUIT_BREAKER_MS) {
-                "账号保护冷却中，请 ${liveRemaining}s 后再试"
+            val isMeltdown = commentCooldownIsMeltdown || commentCooldownMaxMs >= COMMENT_CIRCUIT_BREAKER_MS
+            commentInlineHint = if (isMeltdown) {
+                "账号保号熔断中，请 ${formatCommentCountdown(liveRemaining)} 后再试"
             } else {
-                "发言冷却中，请 ${liveRemaining}s 后再试"
+                "发言冷却中，请 ${formatCommentCountdown(liveRemaining)} 后再试"
             }
             return
         }
         if (isDuplicateRecentComment(trimmed, recentCommentHistory, nowCheck)) {
-            commentInlineHint = "与近期评论重复，请修改内容后再发"
+            commentInlineHint = COMMENT_MEME_DUPLICATE
             return
         }
         val wasReply = replyCommentId != null
         val targetCommentId = replyCommentId
         val targetReplyUsername = replyCommentUsername
+        val submitDraftKey = activeDraftKey
         val beforeContent = state as? AlbumDetailUiState.Content
         val albumTitle = beforeContent?.detail?.name?.takeIf { it.isNotBlank() } ?: album.name
         val albumAuthor = beforeContent?.detail?.authors?.joinToString(" / ")?.takeIf { it.isNotBlank() } ?: album.author
@@ -729,27 +773,36 @@ private fun AlbumDetailScreen(
                     content = trimmed,
                     replyToUsername = targetReplyUsername,
                 )
+                val effectiveMax = resolveEffectiveMaxDurationMs(updated)
+                val meltdown = isMeltdownState(updated)
                 commentCooldownUntilMs = updated.cooldownUntilEpochMs
-                commentCooldownMaxMs = updated.cooldownMaxDurationMs
+                commentCooldownMaxMs = effectiveMax
                 recentCommentHistory = updated.history
-                commentCooldownSeconds = computeRemainingCooldownSeconds(
+                val rem = computeRemainingCooldownSeconds(
                     cooldownUntilEpochMs = updated.cooldownUntilEpochMs,
-                    maxDurationMs = updated.cooldownMaxDurationMs,
+                    maxDurationMs = effectiveMax,
                     nowMillis = System.currentTimeMillis(),
                 )
+                commentCooldownSeconds = rem
+                commentCooldownIsMeltdown = meltdown && rem > 0
+                commentDraftText = ""
+                commentDraftStore.remove(submitDraftKey)
             }
 
             suspend fun applyWarningCooldown(rawMessage: String) {
                 val updated = commentSafeguardStore.recordHighRiskWarning(uid)
+                val effectiveMax = resolveEffectiveMaxDurationMs(updated)
                 commentCooldownUntilMs = updated.cooldownUntilEpochMs
-                commentCooldownMaxMs = updated.cooldownMaxDurationMs
-                commentCooldownSeconds = computeRemainingCooldownSeconds(
+                commentCooldownMaxMs = effectiveMax
+                val rem = computeRemainingCooldownSeconds(
                     cooldownUntilEpochMs = updated.cooldownUntilEpochMs,
-                    maxDurationMs = updated.cooldownMaxDurationMs,
+                    maxDurationMs = effectiveMax,
                     nowMillis = System.currentTimeMillis(),
                 )
+                commentCooldownSeconds = rem
+                commentCooldownIsMeltdown = rem > 0
                 commentInlineHint = if (isCommentHighRiskWarning(rawMessage)) {
-                    "${rawMessage.trim()}（已开启 10 分钟保护冷却，已保留草稿）"
+                    COMMENT_MEME_MELTDOWN
                 } else {
                     formatCommentInlineHint(rawMessage)
                 }
@@ -802,6 +855,20 @@ private fun AlbumDetailScreen(
             }
 
             try {
+                // Hard persisted double-check right before calling commentAlbum (blocks any UI/restart bypass).
+                val persistedCooldown = commentSafeguardStore.checkActiveCooldown(uid)
+                if (persistedCooldown.remainingSeconds > 0) {
+                    commentCooldownUntilMs = persistedCooldown.cooldownUntilEpochMs
+                    commentCooldownMaxMs = persistedCooldown.maxDurationMs
+                    commentCooldownSeconds = persistedCooldown.remainingSeconds
+                    commentCooldownIsMeltdown = persistedCooldown.isMeltdown
+                    commentInlineHint = if (persistedCooldown.isMeltdown) {
+                        COMMENT_MEME_MELTDOWN
+                    } else {
+                        "发言冷却中，请 ${formatCommentCountdown(persistedCooldown.remainingSeconds)} 后再试"
+                    }
+                    return@launch
+                }
                 when (val result = repository.commentAlbum(album.id, trimmed, targetCommentId)) {
                     is JmxResult.Success -> {
                         val rejection = result.value.rejectionMessageOrNull()
@@ -913,9 +980,14 @@ private fun AlbumDetailScreen(
                             tint = MiuixTheme.colorScheme.onPrimary,
                         )
                         Text(
-                            text = "发表",
+                            text = if (commentCooldownSeconds > 0) {
+                                formatCommentEntryLabel(commentCooldownSeconds, commentCooldownIsMeltdown)
+                            } else {
+                                "发表"
+                            },
                             style = MiuixTheme.textStyles.button,
                             color = MiuixTheme.colorScheme.onPrimary,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -1001,6 +1073,24 @@ private fun AlbumDetailScreen(
                 }
             },
             pendingAction = pendingAction,
+            commentCooldownSeconds = commentCooldownSeconds,
+            followedArtistKeys = followedArtistKeys,
+            onToggleFollowArtist = { artistName ->
+                val currentDetail = (state as? AlbumDetailUiState.Content)?.detail
+                coroutineScope.launch {
+                    val nowFollowed = followedArtistRepo.toggleFollow(
+                        artistName = artistName,
+                        albumId = album.id,
+                        albumTitle = currentDetail?.name?.takeIf { it.isNotBlank() } ?: album.name,
+                        coverUrl = album.coverUrl,
+                    )
+                    Toast.makeText(
+                        applicationContext,
+                        if (nowFollowed) "已关注 $artistName" else "已取消关注 $artistName",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
             onRetry = {
                 state = AlbumDetailUiState.Loading
                 retryKey++
@@ -1078,8 +1168,19 @@ private fun AlbumDetailScreen(
         replyingTo = replyCommentUsername,
         inlineHint = commentInlineHint,
         cooldownSeconds = commentCooldownSeconds,
+        draftText = commentDraftText,
+        onDraftChange = { commentDraftText = it },
         onDismiss = {
             if (pendingAction == null) {
+                val flushKey = activeDraftKey
+                val flushText = commentDraftText
+                coroutineScope.launch {
+                    if (flushText.isBlank()) {
+                        commentDraftStore.remove(flushKey)
+                    } else {
+                        commentDraftStore.save(flushKey, flushText)
+                    }
+                }
                 showCommentComposer = false
                 replyCommentId = null
                 replyCommentUsername = null
@@ -1190,6 +1291,9 @@ private fun DetailBody(
     onSearchRequested: (String) -> Unit,
     onTagLongClick: (String) -> Unit = {},
     pendingAction: DetailAccountAction?,
+    commentCooldownSeconds: Int = 0,
+    followedArtistKeys: Set<String> = emptySet(),
+    onToggleFollowArtist: ((String) -> Unit)? = null,
     onRetry: () -> Unit,
 ) {
     val listState = rememberLazyListState()
@@ -1269,6 +1373,8 @@ private fun DetailBody(
                 pageSummary = pageSummary,
                 showCover = showCover,
                 onAuthorSelected = onSearchRequested,
+                followedArtistKeys = followedArtistKeys,
+                onToggleFollowArtist = onToggleFollowArtist,
             )
         }
         item(key = "actions") {
@@ -1339,6 +1445,7 @@ private fun DetailBody(
             )
             selectedTab == DETAIL_COMMENTS_TAB -> commentsItems(
                 comments = comments,
+                commentCooldownSeconds = commentCooldownSeconds,
                 onRetry = onLoadMoreComments,
                 onReplyComment = onReplyComment,
             )
@@ -1435,7 +1542,62 @@ private fun DetailSummary(
     pageSummary: AlbumPageSummary,
     showCover: Boolean,
     onAuthorSelected: (String) -> Unit,
+    followedArtistKeys: Set<String> = emptySet(),
+    onToggleFollowArtist: ((String) -> Unit)? = null,
 ) {
+    val parsedAuthors = remember(detail?.authors, album.author) {
+        ArtistNameParser.parseAll(detail?.authors?.takeIf { it.isNotEmpty() } ?: listOf(album.author))
+    }
+    var showArtistPicker by remember(album.id) { mutableStateOf(false) }
+
+    WindowDialog(
+        show = showArtistPicker && parsedAuthors.size > 1 && onToggleFollowArtist != null,
+        title = "关注画师",
+        onDismissRequest = { showArtistPicker = false },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            parsedAuthors.forEach { artist ->
+                val followed = ArtistNameParser.normalizeKey(artist) in followedArtistKeys
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = artist,
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Surface(
+                        onClick = { onToggleFollowArtist?.invoke(artist) },
+                        shape = CircleShape,
+                        color = if (followed) MiuixTheme.colorScheme.surfaceContainerHigh else MiuixTheme.colorScheme.primary,
+                    ) {
+                        Text(
+                            text = if (followed) "已关注" else "+ 关注",
+                            style = MiuixTheme.textStyles.footnote1,
+                            fontWeight = FontWeight.Medium,
+                            color = if (followed) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            TextButton(
+                text = "完成",
+                onClick = { showArtistPicker = false },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(18.dp),
@@ -1482,11 +1644,58 @@ private fun DetailSummary(
                     }
                 },
             )
-            DetailMetaValues(
-                label = "作者",
-                values = detail?.authors?.takeIf { it.isNotEmpty() } ?: listOf(album.author),
-                onValueClick = onAuthorSelected,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    DetailMetaValues(
+                        label = "作者",
+                        values = parsedAuthors.ifEmpty {
+                            detail?.authors?.takeIf { it.isNotEmpty() } ?: listOf(album.author)
+                        },
+                        onValueClick = onAuthorSelected,
+                    )
+                }
+                if (parsedAuthors.isNotEmpty() && onToggleFollowArtist != null) {
+                    val followedCount = parsedAuthors.count { ArtistNameParser.normalizeKey(it) in followedArtistKeys }
+                    val isPillMuted = if (parsedAuthors.size == 1) followedCount == 1 else followedCount == parsedAuthors.size
+                    Surface(
+                        onClick = {
+                            if (parsedAuthors.size == 1) {
+                                onToggleFollowArtist(parsedAuthors.first())
+                            } else {
+                                showArtistPicker = true
+                            }
+                        },
+                        shape = CircleShape,
+                        color = if (isPillMuted) {
+                            MiuixTheme.colorScheme.surfaceContainerHigh
+                        } else {
+                            MiuixTheme.colorScheme.primary
+                        },
+                    ) {
+                        Text(
+                            text = when {
+                                parsedAuthors.size > 1 && followedCount > 0 -> "已关注($followedCount)"
+                                parsedAuthors.size > 1 -> "+ 关注"
+                                isPillMuted -> "已关注"
+                                else -> "+ 关注"
+                            },
+                            style = MiuixTheme.textStyles.footnote2,
+                            fontWeight = FontWeight.Medium,
+                            color = if (isPillMuted) {
+                                MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            } else {
+                                MiuixTheme.colorScheme.onPrimary
+                            },
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
             DetailMetaLine(
                 label = "页数",
                 value = pageSummary.summaryText(detail),
@@ -1690,10 +1899,11 @@ private fun CommentComposerDialog(
     replyingTo: String?,
     inlineHint: String? = null,
     cooldownSeconds: Int = 0,
+    draftText: String = "",
+    onDraftChange: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSubmit: (String) -> Unit,
 ) {
-    var comment by remember(show) { mutableStateOf("") }
     WindowDialog(
         show = show,
         title = if (replyingTo == null) "发表评论" else "回复评论",
@@ -1708,8 +1918,8 @@ private fun CommentComposerDialog(
             )
         }
         TextField(
-            value = comment,
-            onValueChange = { comment = it },
+            value = draftText,
+            onValueChange = onDraftChange,
             label = "评论内容",
             minLines = 3,
             maxLines = 6,
@@ -1738,11 +1948,11 @@ private fun CommentComposerDialog(
             TextButton(
                 text = when {
                     submitting -> "发表中"
-                    cooldownSeconds > 0 -> "稍候 ${cooldownSeconds}s"
+                    cooldownSeconds > 0 -> formatCommentButtonLabel(cooldownSeconds)
                     else -> "发表"
                 },
-                enabled = comment.isNotBlank() && !submitting && cooldownSeconds <= 0,
-                onClick = { onSubmit(comment) },
+                enabled = draftText.isNotBlank() && !submitting && cooldownSeconds <= 0,
+                onClick = { onSubmit(draftText) },
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.textButtonColorsPrimary(),
             )
@@ -2138,6 +2348,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.catalogItems(
 
 private fun androidx.compose.foundation.lazy.LazyListScope.commentsItems(
     comments: DetailCommentsState?,
+    commentCooldownSeconds: Int = 0,
     onRetry: () -> Unit,
     onReplyComment: (CommentItem) -> Unit,
 ) {
@@ -2166,7 +2377,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.commentsItems(
             items = comments.items,
             key = { index, comment -> "${comment.id.orEmpty()}:$index" },
         ) { _, comment ->
-            CommentCard(comment = comment, onReply = onReplyComment)
+            CommentCard(
+                comment = comment,
+                commentCooldownSeconds = commentCooldownSeconds,
+                onReply = onReplyComment,
+            )
         }
     }
     if (comments != null && comments.items.isNotEmpty()) {
@@ -2264,6 +2479,7 @@ private fun DetailLabels(
 @Composable
 private fun CommentCard(
     comment: CommentItem,
+    commentCooldownSeconds: Int = 0,
     onReply: (CommentItem) -> Unit,
 ) {
     var repliesExpanded by rememberSaveable(comment.id, comment.replies.size) { mutableStateOf(false) }
@@ -2300,10 +2516,18 @@ private fun CommentCard(
                     )
                 }
                 Text(
-                    text = "回复",
+                    text = if (commentCooldownSeconds > 0) {
+                        "回复 · ${formatCommentCountdown(commentCooldownSeconds)}"
+                    } else {
+                        "回复"
+                    },
                     modifier = Modifier.clickable { onReply(comment) },
                     style = MiuixTheme.textStyles.footnote2,
-                    color = MiuixTheme.colorScheme.primary,
+                    color = if (commentCooldownSeconds > 0) {
+                        MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    } else {
+                        MiuixTheme.colorScheme.primary
+                    },
                 )
             }
         }
@@ -2488,7 +2712,9 @@ internal class AlbumDetailRepository(
                     detail = detailResult.value,
                     comments = DetailCommentsState(isLoading = true),
                 )
-                is JmxResult.Failure -> AlbumDetailUiState.Error(detailResult.error.toUiMessage())
+                is JmxResult.Failure -> AlbumDetailUiState.Error(
+                    if (detailResult.error is JmxError.Network) NETWORK_RETRY_MEME else detailResult.error.toUiMessage(),
+                )
             }
         } catch (error: CancellationException) {
             throw error
@@ -2504,7 +2730,9 @@ internal class AlbumDetailRepository(
             } ?: return@load DetailCommentsState(error = "评论请求超时，可稍后重试。")
             when (result) {
                 is JmxResult.Success -> result.value.toDetailCommentsState()
-                is JmxResult.Failure -> DetailCommentsState(error = result.error.toUiMessage())
+                is JmxResult.Failure -> DetailCommentsState(
+                    error = if (result.error is JmxError.Network) NETWORK_RETRY_MEME else result.error.toUiMessage(),
+                )
             }
         } catch (error: CancellationException) {
             throw error

@@ -8,8 +8,12 @@
 -keep class dev.jmx.client.CommentHistoryEntry { <fields>; }
 -keep class dev.jmx.client.AccountCommentState { <fields>; }
 -keep class dev.jmx.client.CommentSafeguardEnvelope { <fields>; }
+-keep class dev.jmx.client.CommentDraftEntry { <fields>; }
+-keep class dev.jmx.client.CommentDraftEnvelope { <fields>; }
 -keep class dev.jmx.client.StoredAccountSnapshot { <fields>; }
 -keep class dev.jmx.client.MultiAccountEnvelope { <fields>; }
+-keep class dev.jmx.client.FollowedArtist { <fields>; }
+-keep class dev.jmx.client.FollowedArtistEnvelope { <fields>; }
 
 -keepattributes Signature,*Annotation*
 
