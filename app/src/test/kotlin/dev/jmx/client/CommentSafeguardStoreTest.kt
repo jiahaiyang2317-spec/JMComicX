@@ -40,17 +40,16 @@ class CommentSafeguardStoreTest {
         val now = 1_000_000_000L
         // Expired -> 0.
         assertEquals(0, computeRemainingCooldownSeconds(now - 1L, COMMENT_GLOBAL_COOLDOWN_MS, now))
-        // Backward clock jump (huge future deadline) clamped to maxDurationMs.
+        // Normal 50m (3000s) and meltdown 2.5h / 一坤时 (9000s) independent clamping.
+        assertEquals(3000, computeRemainingCooldownSeconds(now + 999_999_999L, COMMENT_GLOBAL_COOLDOWN_MS, now))
+        assertEquals(9000, computeRemainingCooldownSeconds(now + 999_999_999L, COMMENT_CIRCUIT_BREAKER_MS, now))
+        // Active meltdown MUST NOT be truncated back to 50m!
         assertEquals(
-            60,
-            computeRemainingCooldownSeconds(now + 999_999_999L, COMMENT_GLOBAL_COOLDOWN_MS, now),
-        )
-        assertEquals(
-            600,
-            computeRemainingCooldownSeconds(now + 999_999_999L, COMMENT_CIRCUIT_BREAKER_MS, now),
+            8999,
+            computeRemainingCooldownSeconds(now + 8_999_000L, COMMENT_CIRCUIT_BREAKER_MS, now),
         )
 
-        // Circuit breaker overrides normal 60s cooldown.
+        // Circuit breaker overrides normal 50m cooldown.
         val (breakerUntil, breakerMax) = mergeCommentCooldown(
             currentUntilMs = now + 45_000L,
             currentMaxDurationMs = COMMENT_GLOBAL_COOLDOWN_MS,
@@ -60,7 +59,7 @@ class CommentSafeguardStoreTest {
         assertEquals(now + COMMENT_CIRCUIT_BREAKER_MS, breakerUntil)
         assertEquals(COMMENT_CIRCUIT_BREAKER_MS, breakerMax)
 
-        // Normal 60s cooldown never shortens active 10m circuit breaker.
+        // Normal 50m cooldown never shortens active 2.5h circuit breaker.
         val (keptUntil, keptMax) = mergeCommentCooldown(
             currentUntilMs = breakerUntil,
             currentMaxDurationMs = breakerMax,
@@ -69,6 +68,61 @@ class CommentSafeguardStoreTest {
         )
         assertEquals(breakerUntil, keptUntil)
         assertEquals(COMMENT_CIRCUIT_BREAKER_MS, keptMax)
+    }
+
+    @Test
+    fun legacyJsonDeserializationAndCountdownFormatting_workSafely() {
+        val legacyJson = """{"accounts":[{"user_id":"42","cooldown_until_epoch_ms":1000090000,"cooldown_max_duration_ms":60000,"history":[]}]}"""
+        val env = com.google.gson.Gson().fromJson(legacyJson, CommentSafeguardEnvelope::class.java)
+        val state = env.accounts.single()
+        assertEquals(null, state.isMeltdown)
+        assertEquals(null, state.cooldownMaxSec)
+        assertFalse(isMeltdownState(state))
+        assertEquals(COMMENT_GLOBAL_COOLDOWN_MS, resolveEffectiveMaxDurationMs(state))
+        assertEquals(90, computeRemainingCooldownSeconds(state, 1_000_000_000L))
+
+        val meltdownJson = """{"accounts":[{"user_id":"42","cooldown_until_epoch_ms":1008999000,"is_meltdown":true,"cooldown_max_sec":9000}]}"""
+        val meltdownState = com.google.gson.Gson().fromJson(meltdownJson, CommentSafeguardEnvelope::class.java).accounts.single()
+        assertTrue(isMeltdownState(meltdownState))
+        assertEquals(8999, computeRemainingCooldownSeconds(meltdownState, 1_000_000_000L))
+
+        assertEquals("2:29:59", formatCommentCountdown(8999))
+        assertEquals("1:00:00", formatCommentCountdown(3600))
+        assertEquals("59:59", formatCommentCountdown(3599))
+        assertEquals("49:59", formatCommentCountdown(2999))
+        assertEquals("59s", formatCommentCountdown(59))
+        assertEquals("稍候 2:29:59", formatCommentButtonLabel(8999))
+        assertEquals("稍候 49:59", formatCommentButtonLabel(2999))
+        assertEquals("稍候 12s", formatCommentButtonLabel(12))
+        assertEquals("熔断 2:29:59", formatCommentEntryLabel(8999, true))
+        assertEquals("冷却 49:59", formatCommentEntryLabel(2999, false))
+    }
+
+    @Test
+    fun commentDraftsIsolateMainAndReplyClearAndEnforceLru50() {
+        val mainKey = commentDraftKey("id:1", "100", null)
+        val replyKey = commentDraftKey("id:1", "100", "c77")
+        assertTrue(mainKey != replyKey)
+
+        var drafts = emptyList<CommentDraftEntry>()
+        drafts = upsertCommentDraft(drafts, mainKey, "main draft", nowMillis = 10L)
+        drafts = upsertCommentDraft(drafts, replyKey, "reply draft", nowMillis = 20L)
+        assertEquals("main draft", drafts.first { it.key == mainKey }.content)
+        assertEquals("reply draft", drafts.first { it.key == replyKey }.content)
+
+        // Blank clears only target scope.
+        drafts = upsertCommentDraft(drafts, mainKey, "   ", nowMillis = 30L)
+        assertTrue(drafts.none { it.key == mainKey })
+        assertTrue(drafts.any { it.key == replyKey })
+
+        // LRU cap 50.
+        var many = emptyList<CommentDraftEntry>()
+        for (i in 1..60) {
+            many = upsertCommentDraft(many, commentDraftKey("id:1", "$i", null), "d$i", nowMillis = i.toLong())
+        }
+        assertEquals(COMMENT_DRAFT_MAX_ENTRIES, many.size)
+        assertEquals("d60", many.first().content)
+        assertEquals("d11", many.last().content)
     }
 
     @Test
