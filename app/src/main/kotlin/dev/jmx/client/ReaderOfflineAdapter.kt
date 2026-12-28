@@ -82,6 +82,7 @@ internal fun buildReaderOfflineImageRequest(
     retryKey: Int,
     viewportWidthPx: Int,
     saveOriginalFullRes: Boolean = false,
+    thumbnailMode: Boolean = false,
 ): ImageRequest = ImageRequest.Builder(context)
     .data(resource.local.file)
     .networkCachePolicy(CachePolicy.DISABLED)
@@ -89,5 +90,8 @@ internal fun buildReaderOfflineImageRequest(
     .allowHardware(!saveOriginalFullRes)
     .crossfade(false)
     .size(if (saveOriginalFullRes) Size.ORIGINAL else Size(viewportWidthPx, Dimension.Undefined))
-    .memoryCacheKey("${resource.cacheKey}:reader:${if (saveOriginalFullRes) "orig" else viewportWidthPx}:$retryKey")
+    .memoryCacheKey(
+        "${resource.cacheKey}:reader:${if (saveOriginalFullRes) "orig" else viewportWidthPx}:$retryKey" +
+            if (thumbnailMode) "_thumb" else "",
+    )
     .build()

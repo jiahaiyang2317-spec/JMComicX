@@ -225,6 +225,8 @@ internal fun ComicReaderScreen(
     repository: ComicReaderRepository,
     onProgress: (ReaderProgressUpdate) -> Unit,
     onBack: () -> Unit,
+    onFavoriteClick: (() -> Unit)? = null,
+    onAuthorClick: ((String) -> Unit)? = null,
 ) {
     key(request.album.id, request.source) {
         val offline = request.source as? ReaderResourceSource.Offline
@@ -243,6 +245,8 @@ internal fun ComicReaderScreen(
                 repository = repository,
                 onProgress = onProgress,
                 onBack = onBack,
+                onFavoriteClick = onFavoriteClick,
+                onAuthorClick = onAuthorClick,
             )
         }
     }
@@ -254,6 +258,8 @@ private fun ComicReaderContent(
     repository: ComicReaderRepository,
     onProgress: (ReaderProgressUpdate) -> Unit,
     onBack: () -> Unit,
+    onFavoriteClick: (() -> Unit)?,
+    onAuthorClick: ((String) -> Unit)?,
 ) {
     val context = LocalContext.current
     val source = request.source
@@ -301,6 +307,17 @@ private fun ComicReaderContent(
     var controlsVisible by rememberSaveable(request.album.id) { mutableStateOf(true) }
     var showCatalog by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showThumbnailSheet by remember { mutableStateOf(false) }
+    var fastScrollDragging by remember { mutableStateOf(false) }
+    var fastScrollTargetProgress by remember { mutableStateOf<Float?>(null) }
+    var fastScrollFineMode by remember { mutableStateOf(false) }
+    var fastScrollRevision by remember { mutableIntStateOf(0) }
+    val comicStateStore = remember(context) { ReaderComicStateStore(context) }
+    val restoreGuard = remember(request.album.id) { ReaderInitialRestoreGuard() }
+    val nextChapterWarmupGuard = remember(request.album.id) { ReaderNextChapterWarmupGuard() }
+    var savedComicRecord by remember(request.album.id) { mutableStateOf<ReaderComicRecord?>(null) }
+    var explicitChapterSwitch by remember(request.album.id) { mutableStateOf(false) }
+    var userTouchedDuringRestore by remember(selectedChapter.id) { mutableStateOf(false) }
     var currentPageIndex by remember(request.album.id) {
         mutableIntStateOf(request.initialPageIndex.coerceAtLeast(0))
     }
@@ -351,6 +368,8 @@ private fun ComicReaderContent(
         isAdjustingSpeed = isAdjustingSpeed,
         saveDialogVisible = pendingSavePageIndex != null || isSavingImage,
         pausedByLoading = pausedByLoading,
+        pausedByFastScrollbar = fastScrollDragging,
+        pausedByThumbnailSheet = showThumbnailSheet,
         scale = currentScale,
         isLifecycleResumed = isLifecycleResumed,
     )
@@ -437,26 +456,38 @@ private fun ComicReaderContent(
         if (safeIndex == selectedChapterIndex) return
         if (offline != null && chapters[safeIndex].id !in availableChapterIds) return
         (chapterState as? ReaderChapterState.Content)?.pages?.takeIf { it.isNotEmpty() }?.let { loadedPages ->
-            onProgress(
-                ReaderProgressUpdate(
-                    album = request.album,
-                    chapterId = selectedChapter.id,
-                    chapterName = selectedChapter.displayName(selectedChapterIndex),
-                    pageIndex = currentPageIndex.coerceIn(loadedPages.indices),
-                    pageCount = loadedPages.size,
-                ),
-            )
+            if (restoreGuard.canSaveProgress(selectedChapter.id)) {
+                val safePage = currentPageIndex.coerceIn(loadedPages.indices)
+                onProgress(
+                    ReaderProgressUpdate(
+                        album = request.album,
+                        chapterId = selectedChapter.id,
+                        chapterName = selectedChapter.displayName(selectedChapterIndex),
+                        pageIndex = safePage,
+                        pageCount = loadedPages.size,
+                    ),
+                )
+            }
         }
+        restoreGuard.resetForChapterSwitch()
+        explicitChapterSwitch = true
         chapterLanding = landing
         selectedChapterIndex = safeIndex
         initialProgressConsumed = true
         currentPageIndex = 0
         sliderDraft = null
         showCatalog = false
+        showThumbnailSheet = false
     }
 
     LaunchedEffect(selectedChapter.id, chapterRetryKey, repository, source) {
         chapterState = ReaderChapterState.Loading
+        restoreGuard.resetForChapterSwitch()
+        val storedRecord = if (savedComicRecord == null) {
+            comicStateStore.load(request.album.id).also { savedComicRecord = it }
+        } else {
+            savedComicRecord
+        }
         currentPageIndex = initialPageForChapter
         val loadedState = when (source) {
             ReaderResourceSource.OnlineJm -> repository.loadChapter(
@@ -475,15 +506,46 @@ private fun ComicReaderContent(
             }
         }
         chapterState = loadedState
-        if (loadedState is ReaderChapterState.Content) {
-            // 上拉换到上一话时落在最后一页：回看的自然预期是"接着刚才那一页往前"。
-            val landingPage = when (chapterLanding) {
-                ReaderChapterLanding.LAST -> loadedState.pages.lastIndex
-                ReaderChapterLanding.INITIAL -> initialPageForChapter
-            }.coerceIn(loadedState.pages.indices)
+        if (loadedState is ReaderChapterState.Content && loadedState.pages.isNotEmpty()) {
+            val shouldRestoreSavedOffset = !explicitChapterSwitch &&
+                chapterLanding == ReaderChapterLanding.INITIAL &&
+                storedRecord != null &&
+                storedRecord.lastChapterId == selectedChapter.id
+            val landingPage = when {
+                explicitChapterSwitch && chapterLanding == ReaderChapterLanding.LAST -> loadedState.pages.lastIndex
+                explicitChapterSwitch -> 0
+                chapterLanding == ReaderChapterLanding.LAST -> loadedState.pages.lastIndex
+                shouldRestoreSavedOffset -> storedRecord!!.lastPageIndex.coerceIn(loadedState.pages.indices)
+                else -> initialPageForChapter.coerceIn(loadedState.pages.indices)
+            }
+            val restoreOffsetPx = if (shouldRestoreSavedOffset) {
+                shouldRestoreScrollOffset(
+                    savedWidthPx = storedRecord!!.viewportWidthPx,
+                    currentWidthPx = viewportWidthPx,
+                    savedOffsetPx = storedRecord.lastScrollOffsetPx,
+                )
+            } else {
+                0
+            }
+            explicitChapterSwitch = false
             chapterLanding = ReaderChapterLanding.INITIAL
             currentPageIndex = landingPage
             listState.scrollToReaderPage(landingPage)
+            if (restoreOffsetPx > 0 && !userTouchedDuringRestore) {
+                val deadlineMs = System.currentTimeMillis() + 600L
+                while (System.currentTimeMillis() < deadlineMs && !userTouchedDuringRestore) {
+                    val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == landingPage }
+                    if (item != null && item.size > 0) {
+                        val clamped = restoreOffsetPx.coerceIn(0, (item.size - 1).coerceAtLeast(0))
+                        if (clamped > 0 && !userTouchedDuringRestore) {
+                            runCatching { listState.scrollToItem(landingPage, clamped) }
+                        }
+                        break
+                    }
+                    withFrameNanos { }
+                }
+            }
+            restoreGuard.markRestored(selectedChapter.id)
             initialProgressConsumed = true
         }
     }
@@ -492,16 +554,31 @@ private fun ComicReaderContent(
     val latestOnProgress by rememberUpdatedState(onProgress)
 
     fun reportProgress() {
-        if (pages.isEmpty()) return
+        if (pages.isEmpty() || !restoreGuard.canSaveProgress(selectedChapter.id)) return
+        val safePage = currentPageIndex.coerceIn(pages.indices)
+        val scrollOffsetPx = if (listState.firstVisibleItemIndex == safePage) {
+            listState.firstVisibleItemScrollOffset.coerceAtLeast(0)
+        } else {
+            0
+        }
         latestOnProgress(
             ReaderProgressUpdate(
                 album = request.album,
                 chapterId = selectedChapter.id,
                 chapterName = selectedChapter.displayName(selectedChapterIndex),
-                pageIndex = currentPageIndex.coerceIn(pages.indices),
+                pageIndex = safePage,
                 pageCount = pages.size,
             ),
         )
+        coroutineScope.launch {
+            comicStateStore.saveProgress(
+                comicId = request.album.id,
+                chapterId = selectedChapter.id,
+                pageIndex = safePage,
+                scrollOffsetPx = scrollOffsetPx,
+                viewportWidthPx = viewportWidthPx,
+            )
+        }
     }
 
     fun closeReader() {
@@ -509,19 +586,40 @@ private fun ComicReaderContent(
         onBack()
     }
 
-    LaunchedEffect(listState, pages) {
-        if (pages.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(listState, pages, fastScrollDragging) {
+        if (pages.isEmpty() || fastScrollDragging) return@LaunchedEffect
         snapshotFlow {
             selectCurrentReaderPage(
-                visiblePages = listState.layoutInfo.visibleItemsInfo.map {
-                    ReaderVisiblePage(index = it.index, offset = it.offset, size = it.size)
-                },
+                visiblePages = listState.layoutInfo.visibleItemsInfo
+                    .filter { it.index in pages.indices }
+                    .map { ReaderVisiblePage(index = it.index, offset = it.offset, size = it.size) },
                 viewportStart = listState.layoutInfo.viewportStartOffset,
                 viewportEnd = listState.layoutInfo.viewportEndOffset,
             )
         }.distinctUntilChanged().collect { index ->
             currentPageIndex = index.coerceIn(pages.indices)
         }
+    }
+
+    // Single coroutine consumer for dual-axis fast scrollbar (prevents 120Hz coroutine storms).
+    LaunchedEffect(fastScrollRevision, fastScrollDragging, pages) {
+        val targetProgress = fastScrollTargetProgress ?: return@LaunchedEffect
+        if (!fastScrollDragging || pages.isEmpty()) return@LaunchedEffect
+        val targetPage = fastScrollTargetPage(targetProgress, pages.size)
+        if (fastScrollFineMode) {
+            val visibleItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetPage }
+            if (visibleItem != null && visibleItem.size > 0) {
+                val exactPosition = targetProgress * (pages.size - 1).coerceAtLeast(1)
+                val fraction = (exactPosition - targetPage).coerceIn(0f, 1f)
+                val offsetPx = (fraction * visibleItem.size).roundToInt()
+                    .coerceIn(0, (visibleItem.size - 1).coerceAtLeast(0))
+                currentPageIndex = targetPage
+                listState.scrollToItem(targetPage, offsetPx)
+                return@LaunchedEffect
+            }
+        }
+        currentPageIndex = targetPage
+        listState.scrollToItem(targetPage, 0)
     }
 
     // 翻页速度与方向。用页码差而不是滚动像素：预取的单位本来就是页，
@@ -544,10 +642,19 @@ private fun ComicReaderContent(
     }
 
     // 预取。刻意不再等"当前页已加载"——跳到第 200 页时当前页本身还在下载，
-    // 那道门槛会让后面几页一直排不上，正是"跳页后上下翻都很慢"的直接原因。
+    // 高速拖动快速滑块时临时冻结预加载，松手立即恢复。
     val estimatedPageWidthPx = geometry.estimatedWidthPx(viewportWidthPx)
-    LaunchedEffect(pages, currentPageIndex, pageVelocity, scrollingForward, viewportWidthPx, estimatedPageWidthPx, activeGlobalHost) {
-        if (pages.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(
+        pages,
+        currentPageIndex,
+        pageVelocity,
+        scrollingForward,
+        viewportWidthPx,
+        estimatedPageWidthPx,
+        activeGlobalHost,
+        fastScrollDragging,
+    ) {
+        if (pages.isEmpty() || fastScrollDragging) return@LaunchedEffect
         prefetch.update(
             chapterId = selectedChapter.id,
             pages = pages,
@@ -647,17 +754,25 @@ private fun ComicReaderContent(
         }
     }
 
-    // 快读到章末（或回到章首）时把相邻那一话的模板与头几页备好，
-    // 让"拉到底换章"落地即有画面，而不是先看一屏转圈；顺手把页数记下来给提示卡用。
+    // 快读到章末最后 3 页（或回到章首）时按 chapterId 单飞去重预热相邻章节。
     LaunchedEffect(selectedChapter.id, pages.size, currentPageIndex, viewportWidthPx, source) {
         if (pages.isEmpty() || source != ReaderResourceSource.OnlineJm) return@LaunchedEffect
-        val nearEnd = pages.lastIndex - currentPageIndex <= READER_CHAPTER_WARMUP_DISTANCE
+        val nearEnd = pages.lastIndex - currentPageIndex <= 2
         val nearStart = currentPageIndex <= READER_CHAPTER_WARMUP_DISTANCE
         suspend fun warmUp(chapter: AlbumChapter) {
-            repository.prepareChapter(chapter.id, request.album.imageHost)?.let { prepared ->
-                neighborPageCounts = neighborPageCounts + (chapter.id to prepared.pages.size)
+            if (!nextChapterWarmupGuard.tryBegin(chapter.id)) return
+            try {
+                val prepared = repository.prepareChapter(chapter.id, request.album.imageHost)
+                if (prepared != null) {
+                    neighborPageCounts = neighborPageCounts + (chapter.id to prepared.pages.size)
+                }
+                repository.warmUpChapter(chapter.id, request.album.imageHost, viewportWidthPx)
+            } catch (cancelled: CancellationException) {
+                nextChapterWarmupGuard.markFailed(chapter.id)
+                throw cancelled
+            } catch (_: Exception) {
+                nextChapterWarmupGuard.markFailed(chapter.id)
             }
-            repository.warmUpChapter(chapter.id, request.album.imageHost, viewportWidthPx)
         }
         if (nearEnd) chapters.getOrNull(selectedChapterIndex + 1)?.let { warmUp(it) }
         if (nearStart) chapters.getOrNull(selectedChapterIndex - 1)?.let { warmUp(it) }
@@ -893,9 +1008,11 @@ private fun ComicReaderContent(
                     onScaleChanged = { scale -> currentScale = scale },
                     onTouchDown = {
                         touchResumeJob.value?.cancel()
+                        userTouchedDuringRestore = true
                         pausedByTouch = true
                     },
                     onDragPause = {
+                        userTouchedDuringRestore = true
                         pausedByUser = true
                         pausedByTouch = false
                     },
@@ -906,6 +1023,47 @@ private fun ComicReaderContent(
                             pausedByTouch = false
                         }
                     },
+                    endCard = {
+                        val nextTitle = nextChapterIndex?.let { idx ->
+                            chapters.getOrNull(idx)?.displayName(idx)
+                        }
+                        ReaderEndCard(
+                            nextChapterTitle = nextTitle,
+                            totalChapters = chapters.size,
+                            authorName = request.detail.authors.firstOrNull(),
+                            onNextChapter = nextChapterIndex?.let { idx ->
+                                { selectChapter(idx, ReaderChapterLanding.INITIAL) }
+                            },
+                            onFavoriteClick = onFavoriteClick,
+                            onAuthorClick = onAuthorClick,
+                            onBackToDetail = ::closeReader,
+                        )
+                    },
+                )
+            }
+
+            if (pages.size > 1 && !controlsVisible && !showCatalog && !showSettings && !showThumbnailSheet) {
+                ReaderFastScrollbar(
+                    pageCount = pages.size,
+                    currentPageIndex = currentPageIndex,
+                    isListScrolling = listState.isScrollInProgress,
+                    edge = settings.fastScrollEdge,
+                    onDraggingChanged = { dragging ->
+                        fastScrollDragging = dragging
+                        if (!dragging) {
+                            fastScrollFineMode = false
+                            fastScrollTargetProgress = null
+                        }
+                    },
+                    onTargetProgressChanged = { progress, fine ->
+                        fastScrollTargetProgress = progress
+                        fastScrollFineMode = fine
+                        fastScrollRevision++
+                    },
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(top = 12.dp, bottom = 108.dp),
                 )
             }
 
@@ -997,6 +1155,10 @@ private fun ComicReaderContent(
                     onPreviousChapter = { previousChapterIndex?.let { selectChapter(it) } },
                     onNextChapter = { nextChapterIndex?.let { selectChapter(it) } },
                     onShowCatalog = { showCatalog = true },
+                    onShowThumbnails = {
+                        controlsVisible = false
+                        showThumbnailSheet = true
+                    },
                     onShowSettings = { showSettings = true },
                 )
             }
@@ -1010,6 +1172,19 @@ private fun ComicReaderContent(
                     // 退场动画期间读的是快照，方向也得跟着快照，否则卡片会在淡出时换边。
                     if (lastFlipCard?.forward != false) Alignment.BottomCenter else Alignment.TopCenter,
                 ),
+            )
+
+            ReaderThumbnailGridOverlay(
+                show = showThumbnailSheet,
+                pages = pages,
+                currentPageIndex = currentPageIndex,
+                activeGlobalHost = activeGlobalHost,
+                lockedPageUrls = lockedPageUrls,
+                onSelectPage = { pageIndex ->
+                    showThumbnailSheet = false
+                    scrollToPage(pageIndex)
+                },
+                onDismiss = { showThumbnailSheet = false },
             )
 
             ReaderCatalogSheet(
@@ -1138,6 +1313,7 @@ private fun ReaderPages(
     onTouchDown: () -> Unit,
     onDragPause: () -> Unit,
     onTouchUp: () -> Unit,
+    endCard: @Composable () -> Unit = {},
 ) {
     val coroutineScope = rememberCoroutineScope()
     val touchSlopPx = with(LocalDensity.current) { AUTO_SCROLL_DRAG_PAUSE_THRESHOLD_DP.dp.toPx() }
@@ -1448,6 +1624,14 @@ private fun ReaderPages(
                     onLoaded = { width, height, finalUrl -> onPageLoaded(index, width, height, finalUrl) },
                     onRetry = { onRetryPage(index) },
                 )
+            }
+            if (pages.isNotEmpty()) {
+                item(
+                    key = "reader-end-card",
+                    contentType = "reader-end-card",
+                ) {
+                    endCard()
+                }
             }
         }
     }
@@ -1914,6 +2098,7 @@ private fun ReaderControlPanel(
     onPreviousChapter: () -> Unit,
     onNextChapter: () -> Unit,
     onShowCatalog: () -> Unit,
+    onShowThumbnails: () -> Unit,
     onShowSettings: () -> Unit,
 ) {
     val safeTotal = totalPages.coerceAtLeast(1)
@@ -1981,6 +2166,20 @@ private fun ReaderControlPanel(
                     description = "选择章节",
                     enabled = true,
                     onClick = onShowCatalog,
+                )
+                Text(
+                    text = "缩略图",
+                    style = MiuixTheme.textStyles.footnote1,
+                    fontWeight = FontWeight.Medium,
+                    color = if (totalPages > 0) {
+                        MiuixTheme.colorScheme.onSurface
+                    } else {
+                        MiuixTheme.colorScheme.disabledOnSurface
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = totalPages > 0, onClick = onShowThumbnails)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                 )
                 ReaderIconButton(
                     icon = MiuixIcons.ChevronForward,
@@ -2115,6 +2314,36 @@ private fun ReaderSettingsSheet(
                 checked = settings.continuousChapterFlip,
                 onCheckedChange = { onSettingsChange(settings.copy(continuousChapterFlip = it)) },
             )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "快速滑块停靠位置",
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ReaderFastScrollEdge.entries.forEach { edge ->
+                        val selected = settings.fastScrollEdge == edge
+                        TextButton(
+                            text = edge.label,
+                            onClick = { onSettingsChange(settings.copy(fastScrollEdge = edge)) },
+                            modifier = Modifier.weight(1f),
+                            colors = if (selected) {
+                                ButtonDefaults.textButtonColorsPrimary()
+                            } else {
+                                ButtonDefaults.textButtonColors()
+                            },
+                        )
+                    }
+                }
+            }
             SwitchPreference(
                 title = "自动滚屏",
                 summary = "仅适用于竖向条漫，切换章节自动关闭",
@@ -2628,6 +2857,7 @@ internal fun buildReaderImageRequest(
     explicitHostPin: Boolean = false,
     saveOriginalFullRes: Boolean = false,
     memoryCachePolicyOverride: CachePolicy? = null,
+    thumbnailMode: Boolean = false,
 ): ImageRequest {
     val resource = when (val resource = page.resource) {
         is ReaderPageResource.RestoredLocal -> return buildReaderOfflineImageRequest(
@@ -2636,6 +2866,7 @@ internal fun buildReaderImageRequest(
             retryKey = retryKey,
             viewportWidthPx = viewportWidthPx,
             saveOriginalFullRes = saveOriginalFullRes,
+            thumbnailMode = thumbnailMode,
         )
         is ReaderPageResource.OnlineJm -> resource
     }
@@ -2649,6 +2880,7 @@ internal fun buildReaderImageRequest(
         resource.headers
     }
     val sizeKey = if (saveOriginalFullRes) "orig" else viewportWidthPx.toString()
+    val thumbSuffix = if (thumbnailMode) "_thumb" else ""
     val builder = ImageRequest.Builder(context)
         .data(targetUrl)
         .httpHeaders(headers)
@@ -2656,7 +2888,7 @@ internal fun buildReaderImageRequest(
         .crossfade(false)
         .memoryCacheKey(
             "${page.cacheKey}:reader:${resource.plan.segmentCount}:" +
-                "$READER_RESTORE_VERSION:$sizeKey:$hostTag:$retryKey",
+                "$READER_RESTORE_VERSION:$sizeKey:$hostTag:$retryKey$thumbSuffix",
         )
         .diskCacheKey(page.cacheKey)
     if (memoryCachePolicyOverride != null) {
@@ -2665,12 +2897,14 @@ internal fun buildReaderImageRequest(
     if (saveOriginalFullRes) {
         builder.size(Size.ORIGINAL)
         if (resource.plan.requiresRestore) {
-            builder.decoderFactory(JmxScrambledDecoderFactory(resource.plan))
+            builder.decoderFactory(JmxScrambledDecoderFactory(resource.plan, thumbnailMode = false))
         }
     } else if (resource.plan.requiresRestore) {
         builder
             .size(Size(viewportWidthPx, Dimension.Undefined))
-            .decoderFactory(JmxScrambledDecoderFactory(resource.plan))
+            .decoderFactory(JmxScrambledDecoderFactory(resource.plan, thumbnailMode = thumbnailMode))
+    } else if (thumbnailMode) {
+        builder.size(Size(viewportWidthPx, Dimension.Undefined))
     }
     return builder.build()
 }
@@ -2700,14 +2934,15 @@ private class JmxScrambledDecoder(
     private val source: ImageSource,
     private val options: Options,
     private val plan: ImagePlan,
+    private val thumbnailMode: Boolean = false,
     private val pipeline: ImagePipeline = ImagePipeline(),
 ) : Decoder {
     override suspend fun decode(): DecodeResult {
         var decoded: Bitmap? = null
         val metrics = createAppJmxCore(options.context).requestMetricsRecorder
         val slotStarted = System.nanoTime()
-        try {
-            return ImageWorkBudgets.decoderSlots.withPermit {
+        val runDecode: suspend () -> DecodeResult = {
+            ImageWorkBudgets.decoderSlots.withPermit {
                 val slotWait = System.nanoTime() - slotStarted
                 val ioStarted = System.nanoTime()
                 val bytes = withContext(Dispatchers.IO) { source.source().use { it.readBoundedBytes(ImageWorkBudgets.MAX_ENCODED_BYTES) } }
@@ -2725,12 +2960,32 @@ private class JmxScrambledDecoder(
                     val cpuStarted = System.nanoTime()
                     withContext(ImageWorkBudgets.decodeDispatcher) {
                         currentCoroutineContext().ensureActive()
-                        val bitmap = decodeAndRestore(bytes, sample)
-                        decoded = bitmap
+                        val fullBitmap = decodeAndRestore(bytes, sample)
+                        decoded = fullBitmap
+                        val finalBitmap = if (thumbnailMode && requested > 0 && fullBitmap.width > requested) {
+                            val scaledHeight = (fullBitmap.height.toLong() * requested / fullBitmap.width)
+                                .toInt()
+                                .coerceAtLeast(1)
+                            val thumb = Bitmap.createScaledBitmap(fullBitmap, requested, scaledHeight, true)
+                            if (thumb !== fullBitmap && !fullBitmap.isRecycled) {
+                                fullBitmap.recycle()
+                            }
+                            thumb
+                        } else {
+                            fullBitmap
+                        }
+                        decoded = finalBitmap
                         currentCoroutineContext().ensureActive()
-                        DecodeResult(bitmap.asImage(), isSampled = sample > 1)
+                        DecodeResult(finalBitmap.asImage(), isSampled = sample > 1 || thumbnailMode)
                     }.also { metrics.stage("reader", LoadStage.IMAGE_DECODE, System.nanoTime() - cpuStarted) }
                 }
+            }
+        }
+        try {
+            return if (thumbnailMode) {
+                readerThumbnailDecodeSemaphore.withPermit { runDecode() }
+            } else {
+                runDecode()
             }
         } catch (failure: Throwable) {
             decoded?.takeIf { !it.isRecycled }?.recycle()
@@ -2775,20 +3030,23 @@ private class JmxScrambledDecoder(
     }
 }
 
-private class JmxScrambledDecoderFactory(private val plan: ImagePlan) : Decoder.Factory {
+private class JmxScrambledDecoderFactory(
+    private val plan: ImagePlan,
+    private val thumbnailMode: Boolean = false,
+) : Decoder.Factory {
     override fun create(
         result: SourceFetchResult,
         options: Options,
         imageLoader: ImageLoader,
     ): Decoder? {
         if (!plan.requiresRestore) return null
-        return JmxScrambledDecoder(result.source, options, plan)
+        return JmxScrambledDecoder(result.source, options, plan, thumbnailMode = thumbnailMode)
     }
 
     override fun equals(other: Any?): Boolean =
-        other is JmxScrambledDecoderFactory && other.plan == plan
+        other is JmxScrambledDecoderFactory && other.plan == plan && other.thumbnailMode == thumbnailMode
 
-    override fun hashCode(): Int = plan.hashCode()
+    override fun hashCode(): Int = 31 * plan.hashCode() + thumbnailMode.hashCode()
 }
 
 /** 一段在原图与输出图上的位置。上下边界都是含头不含尾。 */
@@ -3001,6 +3259,7 @@ private data class ReaderSettings(
     val autoScrollMode: ReaderAutoScrollMode = ReaderAutoScrollMode.CONTINUOUS,
     val autoScrollSpeedDp: Float = AUTO_SCROLL_DEFAULT_SPEED_DP,
     val autoScrollPauseSec: Float = AUTO_SCROLL_DEFAULT_PAUSE_SEC,
+    val fastScrollEdge: ReaderFastScrollEdge = ReaderFastScrollEdge.RIGHT,
 )
 
 private class ReaderSettingsStore(context: Context) {
@@ -3024,6 +3283,9 @@ private class ReaderSettingsStore(context: Context) {
             autoScrollPauseSec = snapAutoScrollPauseSeconds(
                 preferences.getFloat(READER_AUTO_SCROLL_PAUSE_SEC, AUTO_SCROLL_DEFAULT_PAUSE_SEC),
             ),
+            fastScrollEdge = ReaderFastScrollEdge.fromName(
+                preferences.getString(READER_FAST_SCROLL_EDGE, null),
+            ),
         )
     }
 
@@ -3036,6 +3298,7 @@ private class ReaderSettingsStore(context: Context) {
             putString(READER_AUTO_SCROLL_MODE, settings.autoScrollMode.name)
             putFloat(READER_AUTO_SCROLL_SPEED_DP, snapAutoScrollSpeed(settings.autoScrollSpeedDp))
             putFloat(READER_AUTO_SCROLL_PAUSE_SEC, snapAutoScrollPauseSeconds(settings.autoScrollPauseSec))
+            putString(READER_FAST_SCROLL_EDGE, settings.fastScrollEdge.name)
         }
     }
 }
@@ -3486,6 +3749,7 @@ private const val READER_CONTINUOUS_FLIP = "continuous_chapter_flip"
 private const val READER_AUTO_SCROLL_MODE = "auto_scroll_mode"
 private const val READER_AUTO_SCROLL_SPEED_DP = "auto_scroll_speed_dp"
 private const val READER_AUTO_SCROLL_PAUSE_SEC = "auto_scroll_pause_sec"
+private const val READER_FAST_SCROLL_EDGE = "fast_scroll_edge"
 private const val READER_PROGRESS_SAVE_DELAY_MILLIS = 350L
 
 /** 页面几何记录。 */

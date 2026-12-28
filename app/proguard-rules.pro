@@ -3,6 +3,8 @@
 -keep class dev.jmx.client.AccountCredentials { <fields>; }
 -keep class dev.jmx.client.core.session.PersistentCookieStore$PersistedCookie { <fields>; }
 -keep class dev.jmx.client.core.download.PersistedChapterDownloadTask { <fields>; }
+-keep class dev.jmx.client.ReaderComicRecord { <fields>; }
+-keep class dev.jmx.client.ReaderComicStateEnvelope { <fields>; }
 
 -keepattributes Signature,*Annotation*
 
