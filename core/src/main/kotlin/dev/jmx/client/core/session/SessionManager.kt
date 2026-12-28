@@ -17,6 +17,12 @@ class SessionManager(
         epoch.incrementAndGet()
     }
 
+    /** Atomically replaces all session cookies and bumps [generation] to invalidate cached responses. */
+    fun replaceCookies(cookies: List<Cookie>) {
+        cookieStore.replace(cookies)
+        epoch.incrementAndGet()
+    }
+
     fun installAvsCookie(apiHost: String, avs: String): JmxResult<Cookie> {
         if (avs.isBlank()) {
             return JmxResult.Failure(JmxError.Schema("AVS 为空", field = "avs"))

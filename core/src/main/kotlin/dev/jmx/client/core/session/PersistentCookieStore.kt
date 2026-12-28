@@ -109,27 +109,24 @@ class PersistentCookieStore(
 
     private fun Cookie.isExpired(): Boolean = expiresAt < nowMillis()
 
-    private fun Cookie.toPersistedCookie(): PersistedCookie {
-        return PersistedCookie(
-            name = name,
-            value = value,
-            expiresAt = expiresAt,
-            domain = domain,
-            path = path,
-            secure = secure,
-            httpOnly = httpOnly,
-            hostOnly = hostOnly
-        )
-    }
+    private fun Cookie.toPersistedCookie(): PersistedCookie = PersistedCookie.fromCookie(this)
 
-    private data class PersistedCookie(
+    data class PersistedCookie(
+        @com.google.gson.annotations.SerializedName("name")
         val name: String,
+        @com.google.gson.annotations.SerializedName("value")
         val value: String,
+        @com.google.gson.annotations.SerializedName("expiresAt")
         val expiresAt: Long,
+        @com.google.gson.annotations.SerializedName("domain")
         val domain: String,
+        @com.google.gson.annotations.SerializedName("path")
         val path: String,
+        @com.google.gson.annotations.SerializedName("secure")
         val secure: Boolean,
+        @com.google.gson.annotations.SerializedName("httpOnly")
         val httpOnly: Boolean,
+        @com.google.gson.annotations.SerializedName("hostOnly")
         val hostOnly: Boolean
     ) {
         fun toCookie(): Cookie? {
@@ -146,6 +143,19 @@ class PersistentCookieStore(
                     }
                     .build()
             }.getOrNull()
+        }
+
+        companion object {
+            fun fromCookie(cookie: Cookie): PersistedCookie = PersistedCookie(
+                name = cookie.name,
+                value = cookie.value,
+                expiresAt = cookie.expiresAt,
+                domain = cookie.domain,
+                path = cookie.path,
+                secure = cookie.secure,
+                httpOnly = cookie.httpOnly,
+                hostOnly = cookie.hostOnly
+            )
         }
     }
 
