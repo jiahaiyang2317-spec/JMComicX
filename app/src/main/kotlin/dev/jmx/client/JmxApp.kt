@@ -1071,7 +1071,7 @@ internal fun JmxApp(
                                 )
                                 JmxRoute.COMMENTS_HISTORY -> CommentHistoryScreen(
                                     innerPadding = innerPadding,
-                                    userId = accountProfile?.id,
+                                    userId = accountProfile?.id?.toString(),
                                     onOpenAlbum = { entry ->
                                         detailRequest = AlbumDetailTransitionRequest(
                                             album = HomeAlbum(
@@ -1273,7 +1273,7 @@ internal fun JmxApp(
                         }
                         added
                     },
-                    accountUserId = accountProfile?.id,
+                    accountUserId = accountProfile?.id?.toString(),
                 )
             }
         }
