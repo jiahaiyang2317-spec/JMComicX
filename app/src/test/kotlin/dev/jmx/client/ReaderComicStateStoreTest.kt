@@ -54,10 +54,9 @@ class ReaderComicStateStoreTest {
     }
 
     @Test
-    fun autoScrollState_pausesForFastScrollbarAndThumbnailSheet() {
+    fun autoScrollState_pausesForThumbnailSheet() {
         val base = ReaderAutoScrollState(autoScrollEnabled = true)
         assertTrue(base.shouldActivelyScroll)
-        assertFalse(base.copy(pausedByFastScrollbar = true).shouldActivelyScroll)
         assertFalse(base.copy(pausedByThumbnailSheet = true).shouldActivelyScroll)
         assertFalse(base.copy(pausedByThumbnailSheet = true).shouldShowPill)
     }

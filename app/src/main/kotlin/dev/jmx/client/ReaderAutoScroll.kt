@@ -43,7 +43,6 @@ internal data class ReaderAutoScrollState(
     val isAdjustingSpeed: Boolean = false,
     val saveDialogVisible: Boolean = false,
     val pausedByLoading: Boolean = false,
-    val pausedByFastScrollbar: Boolean = false,
     val pausedByThumbnailSheet: Boolean = false,
     val scale: Float = 1f,
     val isLifecycleResumed: Boolean = true,
@@ -55,7 +54,6 @@ internal data class ReaderAutoScrollState(
             (!menuVisible || isAdjustingSpeed) &&
             !saveDialogVisible &&
             !pausedByLoading &&
-            !pausedByFastScrollbar &&
             !pausedByThumbnailSheet &&
             scale <= AUTO_SCROLL_MAX_ZOOM_SCALE &&
             isLifecycleResumed
