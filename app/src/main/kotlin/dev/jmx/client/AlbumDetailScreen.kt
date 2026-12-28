@@ -85,6 +85,7 @@ import dev.jmx.client.core.api.AlbumDetail
 import dev.jmx.client.core.api.AlbumChapter
 import dev.jmx.client.core.api.CommentItem
 import dev.jmx.client.core.api.CommentPage
+import dev.jmx.client.core.result.JmxError
 import dev.jmx.client.core.result.JmxResult
 import dev.jmx.client.core.network.backgroundNetwork
 import dev.jmx.client.core.runtime.publicRead
@@ -97,6 +98,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -344,7 +346,15 @@ private fun AlbumDetailScreen(
     var showCommentComposer by rememberSaveable(album.id) { mutableStateOf(false) }
     var replyCommentId by rememberSaveable(album.id) { mutableStateOf<String?>(null) }
     var replyCommentUsername by rememberSaveable(album.id) { mutableStateOf<String?>(null) }
+    var commentInlineHint by remember(album.id) { mutableStateOf<String?>(null) }
+    var commentCooldownSeconds by remember(album.id) { mutableIntStateOf(0) }
     var pendingBlockTag by remember(album.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(commentCooldownSeconds) {
+        if (commentCooldownSeconds > 0) {
+            delay(1_000L)
+            commentCooldownSeconds = (commentCooldownSeconds - 1).coerceAtLeast(0)
+        }
+    }
     var inBookshelf by remember(album.id, bookshelfRepository) {
         mutableStateOf(bookshelfRepository.contains(album.id))
     }
@@ -572,6 +582,7 @@ private fun AlbumDetailScreen(
             onRequireLogin()
             return
         }
+        commentInlineHint = null
         replyCommentId = comment?.id?.takeIf(String::isNotBlank)
         replyCommentUsername = comment?.username?.takeIf(String::isNotBlank)
         showCommentComposer = true
@@ -607,26 +618,79 @@ private fun AlbumDetailScreen(
     fun submitComment(comment: String) {
         if (!authenticated) {
             showCommentComposer = false
+            commentInlineHint = null
             onRequireLogin()
             return
         }
         val trimmed = comment.trim()
-        if (trimmed.isEmpty() || pendingAction != null) return
+        if (trimmed.isEmpty() || pendingAction != null || commentCooldownSeconds > 0) return
         val wasReply = replyCommentId != null
         val targetCommentId = replyCommentId
+        val beforeContent = state as? AlbumDetailUiState.Content
+        val previousCommentIds = beforeContent?.comments?.items
+            ?.let { collectCommentIds(it, targetCommentId) }
+            .orEmpty()
         pendingAction = DetailAccountAction.COMMENT
         actionError = null
+        commentInlineHint = null
         coroutineScope.launch {
+            suspend fun refreshAndVerifyLanded(
+                rawHint: String,
+                statusCode: Int? = null,
+                applyRateLimitCooldown: Boolean,
+            ) {
+                val current = state as? AlbumDetailUiState.Content
+                val refreshed = repository.loadInitialComments(album.id)
+                val latest = state as? AlbumDetailUiState.Content
+                if (current != null && latest?.detail?.id == current.detail.id) {
+                    val updatedTotal = refreshed.total ?: latest.detail.commentTotal
+                    state = latest.copy(
+                        detail = latest.detail.copy(commentTotal = updatedTotal),
+                        comments = refreshed,
+                    )
+                }
+                val landed = hasNewMatchingComment(
+                    previousIds = previousCommentIds,
+                    refreshedItems = refreshed.items,
+                    expectedContent = trimmed,
+                    targetCommentId = targetCommentId,
+                )
+                if (landed) {
+                    showCommentComposer = false
+                    replyCommentId = null
+                    replyCommentUsername = null
+                    commentInlineHint = null
+                    Toast.makeText(
+                        applicationContext,
+                        if (wasReply) "回复已发表" else "评论已发表",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    commentInlineHint = formatCommentInlineHint(rawHint, statusCode)
+                    if (applyRateLimitCooldown) {
+                        commentCooldownSeconds = COMMENT_RATE_LIMIT_COOLDOWN_SECONDS
+                    }
+                }
+            }
+
             try {
                 when (val result = repository.commentAlbum(album.id, trimmed, targetCommentId)) {
                     is JmxResult.Success -> {
                         val rejection = result.value.rejectionMessageOrNull()
                         if (rejection != null) {
-                            actionError = formatCommentFailureMessage(rejection)
+                            if (isCommentRateLimitMessage(rejection)) {
+                                refreshAndVerifyLanded(
+                                    rawHint = rejection,
+                                    applyRateLimitCooldown = true,
+                                )
+                            } else {
+                                commentInlineHint = formatCommentInlineHint(rejection)
+                            }
                         } else {
                             showCommentComposer = false
                             replyCommentId = null
                             replyCommentUsername = null
+                            commentInlineHint = null
                             Toast.makeText(
                                 applicationContext,
                                 if (wasReply) "回复已发表" else "评论已发表",
@@ -655,9 +719,20 @@ private fun AlbumDetailScreen(
                             showCommentComposer = false
                             replyCommentId = null
                             replyCommentUsername = null
+                            commentInlineHint = null
                             onRequireLogin()
                         } else {
-                            actionError = formatCommentFailureMessage(result.error.toUiMessage())
+                            val rawMessage = result.error.toUiMessage()
+                            val statusCode = (result.error as? JmxError.Http)?.code
+                            if (isCommentRateLimitMessage(rawMessage) || statusCode == 429) {
+                                refreshAndVerifyLanded(
+                                    rawHint = rawMessage,
+                                    statusCode = statusCode,
+                                    applyRateLimitCooldown = true,
+                                )
+                            } else {
+                                commentInlineHint = formatCommentInlineHint(rawMessage, statusCode)
+                            }
                         }
                     }
                 }
@@ -844,11 +919,14 @@ private fun AlbumDetailScreen(
         show = showCommentComposer,
         submitting = pendingAction == DetailAccountAction.COMMENT,
         replyingTo = replyCommentUsername,
+        inlineHint = commentInlineHint,
+        cooldownSeconds = commentCooldownSeconds,
         onDismiss = {
             if (pendingAction == null) {
                 showCommentComposer = false
                 replyCommentId = null
                 replyCommentUsername = null
+                commentInlineHint = null
             }
         },
         onSubmit = ::submitComment,
@@ -1333,6 +1411,8 @@ private fun CommentComposerDialog(
     show: Boolean,
     submitting: Boolean,
     replyingTo: String?,
+    inlineHint: String? = null,
+    cooldownSeconds: Int = 0,
     onDismiss: () -> Unit,
     onSubmit: (String) -> Unit,
 ) {
@@ -1359,6 +1439,14 @@ private fun CommentComposerDialog(
             enabled = !submitting,
             modifier = Modifier.fillMaxWidth(),
         )
+        inlineHint?.takeIf(String::isNotBlank)?.let { hint ->
+            Text(
+                text = hint,
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
         Spacer(modifier = Modifier.height(16.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1371,8 +1459,12 @@ private fun CommentComposerDialog(
                 modifier = Modifier.weight(1f),
             )
             TextButton(
-                text = if (submitting) "发表中" else "发表",
-                enabled = comment.isNotBlank() && !submitting,
+                text = when {
+                    submitting -> "发表中"
+                    cooldownSeconds > 0 -> "稍候 ${cooldownSeconds}s"
+                    else -> "发表"
+                },
+                enabled = comment.isNotBlank() && !submitting && cooldownSeconds <= 0,
                 onClick = { onSubmit(comment) },
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.textButtonColorsPrimary(),
@@ -1978,14 +2070,12 @@ internal class AlbumDetailRepository(
         comment: String,
         commentId: String? = null,
     ): JmxResult<ActionResult> =
-        accountRepository.withSessionRecovery {
-            core.interactionApi.commentAlbum(
-                albumId = albumId,
-                content = comment,
-                status = null,
-                commentId = commentId,
-            )
-        }
+        core.interactionApi.commentAlbum(
+            albumId = albumId,
+            content = comment,
+            status = null,
+            commentId = commentId,
+        )
 
     /** 详情映射（章节表、标签、`toRawMap`）也不轻，整段留在 IO 线程上，别在主线程上组装。 */
     suspend fun load(albumId: String): AlbumDetailUiState = withContext(Dispatchers.IO) {
@@ -2127,13 +2217,64 @@ internal sealed interface AlbumDetailUiState {
 
 private enum class DetailAccountAction { LIKE, FAVORITE, COMMENT }
 
-internal fun formatCommentFailureMessage(raw: String): String {
+internal const val COMMENT_RATE_LIMIT_COOLDOWN_SECONDS = 3
+
+internal fun isCommentRateLimitMessage(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return false
+    return listOf(
+        "重复留言", "重複留言", "连续留言", "連續留言",
+        "过快", "過快", "过于频繁", "過於頻繁", "稍后再试", "稍後再試",
+    ).any(trimmed::contains)
+}
+
+internal fun formatCommentInlineHint(raw: String, statusCode: Int? = null): String {
     val trimmed = raw.trim().ifEmpty { "发表失败，请稍后重试" }
-    val isDuplicate = trimmed.contains("重复留言") || trimmed.contains("重複留言")
-    return if (isDuplicate) {
-        "$trimmed\n可先刷新确认是否已发出；若使用共享代理节点，建议切换节点或微调字句后重试。"
+    val codePrefix = statusCode?.let { "[$it] " }.orEmpty()
+    return if (isCommentRateLimitMessage(trimmed)) {
+        "$codePrefix$trimmed（已保留草稿，请稍候再试）"
     } else {
-        trimmed
+        "$codePrefix$trimmed"
+    }
+}
+
+internal fun formatCommentFailureMessage(raw: String): String =
+    formatCommentInlineHint(raw)
+
+internal fun collectCommentIds(
+    items: List<CommentItem>,
+    targetCommentId: String? = null,
+): Set<String> {
+    val ids = linkedSetOf<String>()
+    if (targetCommentId.isNullOrBlank()) {
+        items.forEach { item ->
+            item.id?.trim()?.takeIf { it.isNotEmpty() }?.let(ids::add)
+        }
+    } else {
+        val parent = items.firstOrNull { it.id == targetCommentId }
+        parent?.replies.orEmpty().forEach { reply ->
+            reply.id?.trim()?.takeIf { it.isNotEmpty() }?.let(ids::add)
+        }
+    }
+    return ids
+}
+
+internal fun hasNewMatchingComment(
+    previousIds: Set<String>,
+    refreshedItems: List<CommentItem>,
+    expectedContent: String,
+    targetCommentId: String? = null,
+): Boolean {
+    val normalizedExpected = expectedContent.trim()
+    if (normalizedExpected.isEmpty()) return false
+    val candidates = if (targetCommentId.isNullOrBlank()) {
+        refreshedItems
+    } else {
+        refreshedItems.firstOrNull { it.id == targetCommentId }?.replies.orEmpty()
+    }
+    return candidates.any { item ->
+        val id = item.id?.trim()?.takeIf { it.isNotEmpty() } ?: return@any false
+        id !in previousIds && item.content?.trim() == normalizedExpected
     }
 }
 

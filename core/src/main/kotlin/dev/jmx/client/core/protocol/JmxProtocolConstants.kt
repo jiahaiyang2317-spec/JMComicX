@@ -2,7 +2,7 @@ package dev.jmx.client.core.protocol
 
 object JmxProtocolConstants {
 
-    const val DefaultApiVersion = "2.0.30"
+    const val DefaultApiVersion = "2.1.15"
     const val AppTokenSecret = "185Hcomic3PAPP7R"
     const val ChapterTokenSecret = "18comicAPPContent"
     const val DataSecret = "185Hcomic3PAPP7R"
@@ -13,13 +13,22 @@ object JmxProtocolConstants {
     const val Scramble421926 = 421926
 
     val DefaultApiHosts = listOf(
-        "https://www.cdnhjk.net",
-        "https://www.cdngwc.cc",
+        "https://www.cdnutc.club",
+        "https://www.cdnutc.cc",
         "https://www.cdngwc.net",
-        "https://www.cdngwc.club"
+        "https://www.cdngwc.club",
+        "https://www.cdnutc.me",
+        "https://www.cdnhjk.net",
+        "https://www.cdngwc.cc"
     )
 
     val DefaultImageHosts = listOf(
+        "https://cdn-msp.jmdanjonproxy.vip",
+        "https://cdn-msp2.jmdanjonproxy.vip",
+        "https://cdn-msp.jmdanjonproxy.xyz",
+        "https://cdn-msp12.jmdanjonproxy.xyz",
+        "https://cdn-msp.jmapiproxy3.cc",
+        "https://cdn-msp2.jmapiproxy3.cc",
         "https://cdn-msp.jmapiproxy1.cc",
         "https://cdn-msp.jmapiproxy2.cc",
         "https://cdn-msp2.jmapiproxy2.cc",

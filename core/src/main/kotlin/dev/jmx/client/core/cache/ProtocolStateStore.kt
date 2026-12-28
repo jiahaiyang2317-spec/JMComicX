@@ -120,7 +120,7 @@ class ProtocolStateStore(
         const val HOST_SEPARATOR = "\n"
 
         /** 默认 API 域名代际：内置域名组轮换时递增，触发一次性迁移 */
-        const val API_HOSTS_GENERATION = "2026-08"
+        const val API_HOSTS_GENERATION = "2026-12"
     }
 }
 

@@ -94,14 +94,14 @@ class InteractionApi(
         val normalizedContent = content.trim()
         if (normalizedAlbumId.isBlank()) return JmxResult.Failure(JmxError.Schema("albumId 为空", field = "albumId"))
         if (normalizedContent.isBlank()) return JmxResult.Failure(JmxError.Schema("评论内容为空", field = "comment"))
-        val normalizedCommentId = commentId?.trim()?.takeIf { it.isNotEmpty() } ?: "0"
+        val normalizedCommentId = commentId?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
         return action(
             ApiRoute.Comment,
             form = {
                 form("comment", normalizedContent)
                 form("aid", normalizedAlbumId)
                 if (!status.isNullOrBlank()) form("status", status.trim())
-                form("comment_id", normalizedCommentId)
+                if (normalizedCommentId != null) form("comment_id", normalizedCommentId)
             }
         )
     }
