@@ -643,7 +643,13 @@ internal class HomeRepository(
         try {
             when (val result = core.publicRead { core.libraryApi.promotedSections() }) {
                 is JmxResult.Success -> result.value.toHomeState(currentImageHost, preloadCategoryId)
-                is JmxResult.Failure -> HomeUiState.Error(result.error.toUiMessage())
+                is JmxResult.Failure -> HomeUiState.Error(
+                    if (result.error is dev.jmx.client.core.result.JmxError.Network) {
+                        NETWORK_RETRY_MEME
+                    } else {
+                        result.error.toUiMessage()
+                    },
+                )
             }
         } catch (error: CancellationException) {
             throw error

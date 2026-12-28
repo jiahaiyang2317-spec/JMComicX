@@ -401,7 +401,7 @@ internal fun ComicSearchScreen(
                     when (val current = submission.state) {
                         ComicSearchUiState.Idle -> SearchMessage("输入关键词后执行搜索")
                         ComicSearchUiState.Loading -> SearchLoading()
-                        is ComicSearchUiState.Empty -> SearchMessage("未找到“${current.query}”相关漫画")
+                        is ComicSearchUiState.Empty -> SearchMessage(SEARCH_EMPTY_MEME)
                         is ComicSearchUiState.Error -> SearchError(
                             message = current.message,
                             onRetry = { beginSearch() },
@@ -977,7 +977,13 @@ internal class ComicSearchRepository(
                             )
                         }
                     }
-                    is JmxResult.Failure -> ComicSearchResult.Error(result.error.toUiMessage())
+                    is JmxResult.Failure -> ComicSearchResult.Error(
+                        if (result.error is dev.jmx.client.core.result.JmxError.Network) {
+                            NETWORK_RETRY_MEME
+                        } else {
+                            result.error.toUiMessage()
+                        },
+                    )
                 }
             } catch (error: CancellationException) {
                 throw error
