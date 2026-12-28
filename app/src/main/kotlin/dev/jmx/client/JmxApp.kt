@@ -255,6 +255,9 @@ internal fun JmxApp(
     var loginFailure by remember { mutableStateOf<LoginUiFailure?>(null) }
     var pendingProtectedPage by remember { mutableStateOf<JmxRoute?>(null) }
     var autoCheckIn by rememberSaveable { mutableStateOf(settingsRepository.autoCheckInEnabled()) }
+    var autoApiSpeedTest by rememberSaveable { mutableStateOf(settingsRepository.autoApiSpeedTestEnabled()) }
+    val startupNetworkInFlight = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    var startupNoticeShown by rememberSaveable { mutableStateOf(false) }
     var accountSessionRestored by remember { mutableStateOf(false) }
     var foregroundRevision by remember { mutableIntStateOf(0) }
     var homeState by remember { mutableStateOf<HomeUiState>(HomeUiState.Loading) }
@@ -1015,6 +1018,11 @@ internal fun JmxApp(
                                     onAutoCheckInChanged = {
                                         autoCheckIn = it
                                         settingsRepository.setAutoCheckInEnabled(it)
+                                    },
+                                    autoApiSpeedTest = autoApiSpeedTest,
+                                    onAutoApiSpeedTestChanged = {
+                                        autoApiSpeedTest = it
+                                        settingsRepository.setAutoApiSpeedTestEnabled(it)
                                     },
                                     autoCheckUpdates = updateState.autoCheckEnabled,
                                     checkingForUpdates = updateState.checking,

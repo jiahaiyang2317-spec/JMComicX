@@ -115,12 +115,24 @@ internal class AppSettingsRepository(
         preferences.edit { putBoolean(AUTO_CHECK_IN_KEY, enabled) }
     }
 
-    fun autoCheckInCompletedToday(accountId: String): Boolean {
-        return preferences.getString("$AUTO_CHECK_IN_DATE_KEY:$accountId", null) == todayDate()
+    fun autoApiSpeedTestEnabled(): Boolean = preferences.getBoolean(AUTO_API_SPEED_TEST_KEY, true)
+
+    fun setAutoApiSpeedTestEnabled(enabled: Boolean) {
+        preferences.edit { putBoolean(AUTO_API_SPEED_TEST_KEY, enabled) }
     }
 
-    fun markAutoCheckInCompleted(accountId: String) {
-        preferences.edit { putString("$AUTO_CHECK_IN_DATE_KEY:$accountId", todayDate()) }
+    fun lastAutoApiSpeedTestAtMillis(): Long = preferences.getLong(LAST_AUTO_API_SPEED_TEST_AT_KEY, 0L)
+
+    fun markAutoApiSpeedTestCompleted(atMillis: Long = System.currentTimeMillis()) {
+        preferences.edit { putLong(LAST_AUTO_API_SPEED_TEST_AT_KEY, atMillis) }
+    }
+
+    fun autoCheckInCompletedToday(accountId: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        return preferences.getString("$AUTO_CHECK_IN_DATE_KEY:$accountId", null) == formatLocalDateKey(nowMillis)
+    }
+
+    fun markAutoCheckInCompleted(accountId: String, nowMillis: Long = System.currentTimeMillis()) {
+        preferences.edit { putString("$AUTO_CHECK_IN_DATE_KEY:$accountId", formatLocalDateKey(nowMillis)) }
     }
 
     fun customAvatarFileName(): String? = preferences
@@ -217,6 +229,16 @@ internal class AppSettingsRepository(
         homeRepository.useImageHost(url)
     }
 
+    suspend fun probeAllApiEndpoints(): List<EndpointProbeUi> = withContext(Dispatchers.IO) {
+        core.endpointProber.probeAll().map { result ->
+            EndpointProbeUi(
+                url = result.url.trimEnd('/'),
+                latencyMillis = result.latencyMillis,
+                success = result.success,
+            )
+        }
+    }
+
     private fun probeImageHost(host: String): EndpointProbeUi {
         val normalized = host.trimEnd('/')
         val started = System.nanoTime()
@@ -239,6 +261,8 @@ internal const val CONTENT_LANGUAGE_SIMPLIFIED = "CN"
 internal const val CONTENT_LANGUAGE_TRADITIONAL = "TW"
 private const val AUTO_CHECK_IN_KEY = "auto_check_in"
 private const val AUTO_CHECK_IN_DATE_KEY = "auto_check_in_date"
+private const val AUTO_API_SPEED_TEST_KEY = "auto_api_speed_test"
+private const val LAST_AUTO_API_SPEED_TEST_AT_KEY = "last_auto_api_speed_test_at"
 private const val API_SELECTION_CONFIGURED_KEY = "api_selection_configured"
 private const val TOP_BAR_BLUR_STYLE_KEY = "top_bar_blur_style"
 private const val LIQUID_GLASS_NAV_BAR_KEY = "liquid_glass_nav_bar"

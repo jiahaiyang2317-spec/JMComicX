@@ -212,6 +212,12 @@ internal fun SettingsScreen(
                 SmallTitle(text = "账户与网络")
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
                     SwitchPreference(
+                        title = "启动自动测速",
+                        summary = "冷启动时静默检测 API 线路并按阈值自动优选（30 分钟冷却）",
+                        checked = autoApiSpeedTest,
+                        onCheckedChange = onAutoApiSpeedTestChanged,
+                    )
+                    SwitchPreference(
                         title = "自动签到",
                         summary = "登录状态下启动应用时自动完成当日签到",
                         checked = autoCheckIn,
