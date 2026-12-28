@@ -44,6 +44,7 @@ internal data class JmxRoute private constructor(
         WEEKLY("每周必看"),
         RANKING("排行榜"),
         COMMENTS_HISTORY("我的评论"),
+        FOLLOWED_ARTISTS("我的关注"),
     }
 
     companion object {
@@ -59,6 +60,7 @@ internal data class JmxRoute private constructor(
         val SETTINGS = JmxRoute(Destination.SETTINGS)
         val GROUP_ORDER = JmxRoute(Destination.GROUP_ORDER)
         val COMMENTS_HISTORY = JmxRoute(Destination.COMMENTS_HISTORY)
+        val FOLLOWED_ARTISTS = JmxRoute(Destination.FOLLOWED_ARTISTS)
     }
 }
 

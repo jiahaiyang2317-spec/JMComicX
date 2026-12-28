@@ -55,6 +55,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -1007,10 +1008,35 @@ private fun ComicReaderContent(
                         val nextTitle = nextChapterIndex?.let { idx ->
                             chapters.getOrNull(idx)?.displayName(idx)
                         }
+                        val readerContext = LocalContext.current
+                        val followedArtistRepo = remember(readerContext) {
+                            FollowedArtistRepository.get(readerContext)
+                        }
+                        val followedArtistsList by followedArtistRepo.artists.collectAsState()
+                        val followedKeys = remember(followedArtistsList) {
+                            followedArtistsList.map { it.artistKey }.toSet()
+                        }
                         ReaderEndCard(
                             nextChapterTitle = nextTitle,
                             totalChapters = chapters.size,
-                            authorName = request.detail.authors.firstOrNull(),
+                            authorName = request.detail.authors.firstOrNull() ?: request.album.author,
+                            authors = request.detail.authors.ifEmpty { listOf(request.album.author) },
+                            followedArtistKeys = followedKeys,
+                            onToggleFollowArtist = { artist ->
+                                coroutineScope.launch {
+                                    val nowFollowed = followedArtistRepo.toggleFollow(
+                                        artistName = artist,
+                                        albumId = request.album.id,
+                                        albumTitle = request.detail.name?.takeIf { it.isNotBlank() } ?: request.album.name,
+                                        coverUrl = request.album.coverUrl,
+                                    )
+                                    Toast.makeText(
+                                        readerContext,
+                                        if (nowFollowed) "已关注 $artist" else "已取消关注 $artist",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
                             onNextChapter = nextChapterIndex?.let { idx ->
                                 { selectChapter(idx, ReaderChapterLanding.INITIAL) }
                             },

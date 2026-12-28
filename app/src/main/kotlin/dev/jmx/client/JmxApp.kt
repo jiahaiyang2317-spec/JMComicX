@@ -170,6 +170,13 @@ internal fun JmxApp(
     val bookshelfRepository = remember(applicationContext) {
         BookshelfRepository(applicationContext)
     }
+    val followedArtistRepository = remember(applicationContext) {
+        FollowedArtistRepository.get(applicationContext)
+    }
+    val followedArtists by followedArtistRepository.artists.collectAsState()
+    val followedUpdateCount = remember(followedArtists) {
+        followedArtists.count { it.hasNewUpdate }
+    }
     val coroutineScope = rememberCoroutineScope()
     val albumUpdateCenter = remember(
         applicationContext,
@@ -1024,6 +1031,8 @@ internal fun JmxApp(
                                             onLoginRequested = ::requestLogin,
                                             onLogout = ::handleLogout,
                                             onFavorites = { openProtectedAccountPage(JmxRoute.FAVORITES) },
+                                            onFollowedArtists = { navigateAccount(JmxRoute.FOLLOWED_ARTISTS) },
+                                            followedUpdateCount = followedUpdateCount,
                                             onHistory = { openProtectedAccountPage(JmxRoute.HISTORY) },
                                             onCommentsHistory = { openProtectedAccountPage(JmxRoute.COMMENTS_HISTORY) },
                                             onDaily = { openProtectedAccountPage(JmxRoute.DAILY) },
@@ -1230,6 +1239,8 @@ internal fun JmxApp(
                                     onLoginRequested = ::requestLogin,
                                     onLogout = {},
                                     onFavorites = { openProtectedAccountPage(JmxRoute.FAVORITES) },
+                                    onFollowedArtists = { navigateAccount(JmxRoute.FOLLOWED_ARTISTS) },
+                                    followedUpdateCount = followedUpdateCount,
                                     onHistory = { openProtectedAccountPage(JmxRoute.HISTORY) },
                                     onCommentsHistory = { openProtectedAccountPage(JmxRoute.COMMENTS_HISTORY) },
                                     onDaily = { openProtectedAccountPage(JmxRoute.DAILY) },
@@ -1244,6 +1255,18 @@ internal fun JmxApp(
                                     savedAccounts = savedAccounts,
                                     isSwitchingAccount = isSwitchingAccount,
                                     onOpenAccountSwitcher = { showAccountSwitcher = true },
+                                )
+                                JmxRoute.FOLLOWED_ARTISTS -> FollowedArtistsScreen(
+                                    innerPadding = innerPadding,
+                                    repository = followedArtistRepository,
+                                    core = homeRepository.core,
+                                    imageHost = homeRepository.currentImageHost,
+                                    onOpenArtistSearch = { artistName ->
+                                        pendingSearchQuery = artistName
+                                        while (routeStack.size > 1) routeStack.removeAt(routeStack.lastIndex)
+                                        mainPagerState.animateToPage(0)
+                                        searchExpanded = true
+                                    },
                                 )
                                 JmxRoute.COMMENTS_HISTORY -> CommentHistoryScreen(
                                     innerPadding = innerPadding,

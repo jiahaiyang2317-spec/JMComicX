@@ -148,6 +148,8 @@ internal fun AccountScreen(
     savedAccounts: List<StoredAccountSnapshot> = emptyList(),
     isSwitchingAccount: Boolean = false,
     onOpenAccountSwitcher: () -> Unit = {},
+    onFollowedArtists: () -> Unit = {},
+    followedUpdateCount: Int = 0,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -408,6 +410,16 @@ internal fun AccountScreen(
                             }
                         },
                         onClick = onFavorites,
+                    )
+                    ArrowPreference(
+                        title = "我的关注",
+                        startAction = { AccountPreferenceIcon(MiuixIcons.Contacts, "我的关注") },
+                        endActions = {
+                            if (followedUpdateCount > 0) {
+                                FavoriteUpdateBadge(count = followedUpdateCount)
+                            }
+                        },
+                        onClick = onFollowedArtists,
                     )
                     ArrowPreference(
                         title = "离线下载",

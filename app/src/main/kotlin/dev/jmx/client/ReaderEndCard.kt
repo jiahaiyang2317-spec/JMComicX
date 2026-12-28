@@ -7,8 +7,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -20,6 +25,7 @@ import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.window.WindowDialog
 
 /**
  * Pure JVM single-flight guard ensuring next-chapter prefetch runs at most once per [nextChapterId].
@@ -62,8 +68,66 @@ internal fun ReaderEndCard(
     onAuthorClick: ((String) -> Unit)?,
     onBackToDetail: () -> Unit,
     modifier: Modifier = Modifier,
+    authors: List<String> = emptyList(),
+    followedArtistKeys: Set<String> = emptySet(),
+    onToggleFollowArtist: ((String) -> Unit)? = null,
 ) {
-    val cleanAuthor = authorName?.trim()?.takeIf { it.isNotEmpty() }
+    val parsedAuthors = remember(authorName, authors) {
+        ArtistNameParser.parseAll(if (authors.isNotEmpty()) authors else listOfNotNull(authorName))
+    }
+    val primaryAuthor = parsedAuthors.firstOrNull()
+    val allFollowed = parsedAuthors.isNotEmpty() && parsedAuthors.all { ArtistNameParser.normalizeKey(it) in followedArtistKeys }
+    val anyFollowed = parsedAuthors.any { ArtistNameParser.normalizeKey(it) in followedArtistKeys }
+    var showArtistPicker by remember { mutableStateOf(false) }
+
+    WindowDialog(
+        show = showArtistPicker && parsedAuthors.size > 1 && onToggleFollowArtist != null,
+        title = "关注画师",
+        onDismissRequest = { showArtistPicker = false },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            parsedAuthors.forEach { artist ->
+                val followed = ArtistNameParser.normalizeKey(artist) in followedArtistKeys
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = artist,
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Surface(
+                        onClick = { onToggleFollowArtist?.invoke(artist) },
+                        shape = CircleShape,
+                        color = if (followed) MiuixTheme.colorScheme.surfaceContainerHigh else MiuixTheme.colorScheme.primary,
+                    ) {
+                        Text(
+                            text = if (followed) "已关注" else "+ 关注",
+                            style = MiuixTheme.textStyles.footnote1,
+                            fontWeight = FontWeight.Medium,
+                            color = if (followed) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            TextButton(
+                text = "完成",
+                onClick = { showArtistPicker = false },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -134,13 +198,57 @@ internal fun ReaderEndCard(
                     modifier = Modifier.weight(1f),
                 )
             }
-            if (cleanAuthor != null && onAuthorClick != null) {
+            if (primaryAuthor != null && (onAuthorClick != null || onToggleFollowArtist != null)) {
                 Spacer(modifier = Modifier.height(10.dp))
-                TextButton(
-                    text = "看该画师更多作品（$cleanAuthor）",
-                    onClick = { onAuthorClick(cleanAuthor) },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                )
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (onAuthorClick != null) {
+                        TextButton(
+                            text = "看该画师更多作品（$primaryAuthor）",
+                            onClick = { onAuthorClick(primaryAuthor) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (onToggleFollowArtist != null) {
+                        val isSingleFollowed = if (parsedAuthors.size == 1) anyFollowed else allFollowed
+                        Surface(
+                            onClick = {
+                                if (parsedAuthors.size == 1) {
+                                    onToggleFollowArtist(primaryAuthor)
+                                } else {
+                                    showArtistPicker = true
+                                }
+                            },
+                            shape = CircleShape,
+                            color = if (isSingleFollowed) {
+                                MiuixTheme.colorScheme.surfaceContainerHigh
+                            } else {
+                                MiuixTheme.colorScheme.primary
+                            },
+                        ) {
+                            Text(
+                                text = when {
+                                    parsedAuthors.size > 1 && anyFollowed -> "已关注(${parsedAuthors.count { ArtistNameParser.normalizeKey(it) in followedArtistKeys }})"
+                                    parsedAuthors.size > 1 -> "+ 关注"
+                                    isSingleFollowed -> "已关注"
+                                    else -> "+ 关注"
+                                },
+                                style = MiuixTheme.textStyles.footnote1,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isSingleFollowed) {
+                                    MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                } else {
+                                    MiuixTheme.colorScheme.onPrimary
+                                },
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
