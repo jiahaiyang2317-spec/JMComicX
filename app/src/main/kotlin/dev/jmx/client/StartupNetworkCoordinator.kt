@@ -79,11 +79,8 @@ internal fun decideStartupApiSwitch(
     }
 }
 
-internal fun formatStartupSummaryNotice(
-    apiDecision: StartupApiDecision?,
-    checkInResult: AutoCheckInResult?,
-): String? {
-    val apiPart = when (apiDecision) {
+internal fun formatStartupApiNotice(apiDecision: StartupApiDecision?): String? =
+    when (apiDecision) {
         StartupApiDecision.AllFailed -> "API 线路测速失败，已保留当前线路"
         is StartupApiDecision.SwitchTo -> "已切换最优线路 (${apiDecision.latencyMillis}ms)"
         is StartupApiDecision.KeepCurrentOptimal -> {
@@ -92,6 +89,15 @@ internal fun formatStartupSummaryNotice(
         }
         null -> null
     }
+
+internal fun formatAutoCheckInSuccessNotice(checkInResult: AutoCheckInResult?): String? =
+    if (checkInResult == AutoCheckInResult.COMPLETED) "今日自动签到成功" else null
+
+internal fun formatStartupSummaryNotice(
+    apiDecision: StartupApiDecision?,
+    checkInResult: AutoCheckInResult?,
+): String? {
+    val apiPart = formatStartupApiNotice(apiDecision)
     val checkInPart = when (checkInResult) {
         AutoCheckInResult.COMPLETED -> "今日自动签到成功"
         AutoCheckInResult.ALREADY_SIGNED -> "今日已签到"

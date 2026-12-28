@@ -44,10 +44,26 @@ class ApiEndpointProber(
      */
     private val queryLanguageProvider: () -> String? = { null }
 ) {
-    // Separate dispatcher, same pool/TLS configuration: diagnostic probes cannot clog business enqueue.
-    private val probeClient = okHttpClient.newBuilder().dispatcher(okhttp3.Dispatcher().apply {
-        maxRequests = 4; maxRequestsPerHost = 2
-    }).build()
+    // Separate dispatcher + tight timeouts, same pool/TLS configuration:
+    // diagnostic probes cannot clog business enqueue and always settle within 4s.
+    internal val probeClient: OkHttpClient = okHttpClient.newBuilder()
+        .connectTimeout(PROBE_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(PROBE_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .writeTimeout(PROBE_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .callTimeout(PROBE_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = PROBE_MAX_REQUESTS
+            maxRequestsPerHost = PROBE_MAX_REQUESTS_PER_HOST
+        }).build()
+
+    internal companion object {
+        const val PROBE_CONNECT_TIMEOUT_SECONDS = 3L
+        const val PROBE_READ_TIMEOUT_SECONDS = 4L
+        const val PROBE_WRITE_TIMEOUT_SECONDS = 4L
+        const val PROBE_CALL_TIMEOUT_SECONDS = 4L
+        const val PROBE_MAX_REQUESTS = 8
+        const val PROBE_MAX_REQUESTS_PER_HOST = 2
+    }
 
     suspend fun probeAll(route: ApiRoute = ApiRoute.Setting): List<ApiEndpointProbeResult> {
         val endpoints = endpointManager.all().map { it.url }

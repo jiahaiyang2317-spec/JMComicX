@@ -256,10 +256,11 @@ internal fun JmxApp(
     var pendingProtectedPage by remember { mutableStateOf<JmxRoute?>(null) }
     var autoCheckIn by rememberSaveable { mutableStateOf(settingsRepository.autoCheckInEnabled()) }
     var autoApiSpeedTest by rememberSaveable { mutableStateOf(settingsRepository.autoApiSpeedTestEnabled()) }
-    val startupNetworkInFlight = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
-    var lastSpeedTestRevision by remember { mutableIntStateOf(-1) }
-    var lastToastShownRevision by remember { mutableIntStateOf(-1) }
+    var appOpenRevision by remember { mutableIntStateOf(0) }
+    var sawStopSinceLastStart by remember { mutableStateOf(false) }
+    var lastSpeedTestCompletedRevision by remember { mutableIntStateOf(-1) }
     var lastSpeedTestDecision by remember { mutableStateOf<StartupApiDecision?>(null) }
+    var lastCheckInAttemptKey by remember { mutableStateOf<String?>(null) }
     var accountSessionRestored by remember { mutableStateOf(false) }
     var foregroundRevision by remember { mutableIntStateOf(0) }
     var homeState by remember { mutableStateOf<HomeUiState>(HomeUiState.Loading) }
@@ -328,7 +329,16 @@ internal fun JmxApp(
 
     DisposableEffect(lifecycleOwner, updateManager) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) foregroundRevision++
+            if (event == Lifecycle.Event.ON_STOP) {
+                sawStopSinceLastStart = true
+            }
+            if (event == Lifecycle.Event.ON_START) {
+                foregroundRevision++
+                if (sawStopSinceLastStart) {
+                    sawStopSinceLastStart = false
+                    appOpenRevision++
+                }
+            }
             if (event == Lifecycle.Event.ON_RESUME) updateManager.refreshInstallPermissionState()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -351,117 +361,89 @@ internal fun JmxApp(
         }
     }
 
+    // 独立测速协程：不等待会话恢复与自动签到，每次冷启动或从后台切回立即测速并弹纯 Toast。
+    LaunchedEffect(appOpenRevision, autoApiSpeedTest, settingsRepository) {
+        val currentRevision = appOpenRevision
+        if (!autoApiSpeedTest) {
+            lastSpeedTestDecision = null
+            lastSpeedTestCompletedRevision = currentRevision
+            return@LaunchedEffect
+        }
+        val currentApiUrl = settingsRepository.endpointSnapshot().activeApiUrl
+        val probes = try {
+            settingsRepository.probeAllApiEndpoints()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+        settingsRepository.markAutoApiSpeedTestCompleted(System.currentTimeMillis())
+        val decision = decideStartupApiSwitch(currentApiUrl, probes)
+        if (decision is StartupApiDecision.SwitchTo) {
+            val switchResult = settingsRepository.useApiEndpoint(decision.url)
+            if (switchResult is JmxResult.Success && homeState is HomeUiState.Error) {
+                homeRequestId++
+            }
+        }
+        lastSpeedTestDecision = decision
+        lastSpeedTestCompletedRevision = currentRevision
+        formatStartupApiNotice(decision)?.let { notice ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // 独立签到协程：等会话恢复与本轮测速结束后在后台执行，仅在今日首次签到成功时补弹 Toast。
     LaunchedEffect(
+        appOpenRevision,
+        lastSpeedTestCompletedRevision,
+        accountSessionRestored,
         accountProfile?.id,
         accountProfile?.username,
         autoCheckIn,
-        autoApiSpeedTest,
-        accountSessionRestored,
-        foregroundRevision,
         accountDataRepository,
         settingsRepository,
     ) {
-        if (!startupNetworkInFlight.compareAndSet(false, true)) return@LaunchedEffect
-        try {
-            val currentRevision = foregroundRevision
-            var apiDecision: StartupApiDecision? = if (lastSpeedTestRevision == currentRevision) {
-                lastSpeedTestDecision
-            } else {
-                null
-            }
-            if (autoApiSpeedTest && lastSpeedTestRevision != currentRevision &&
-                shouldRunAutoSpeedTest(
-                    enabled = autoApiSpeedTest,
-                    lastRunAtMillis = settingsRepository.lastAutoApiSpeedTestAtMillis(),
-                    nowMillis = System.currentTimeMillis(),
-                    forceRunForAppOpen = true,
-                )
-            ) {
-                val currentApiUrl = settingsRepository.endpointSnapshot().activeApiUrl
-                val probes = try {
-                    settingsRepository.probeAllApiEndpoints()
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                settingsRepository.markAutoApiSpeedTestCompleted(System.currentTimeMillis())
-                val decision = decideStartupApiSwitch(currentApiUrl, probes)
-                apiDecision = decision
-                lastSpeedTestDecision = decision
-                lastSpeedTestRevision = currentRevision
-                when (decision) {
-                    is StartupApiDecision.SwitchTo -> {
-                        val switchResult = settingsRepository.useApiEndpoint(decision.url)
-                        if (switchResult is dev.jmx.client.core.result.JmxResult.Success && homeState is HomeUiState.Error) {
-                            homeRequestId++
-                        }
-                    }
-                    StartupApiDecision.AllFailed -> {
-                        val notice = formatStartupSummaryNotice(decision, null)
-                        if (notice != null && lastToastShownRevision != currentRevision) {
-                            lastToastShownRevision = currentRevision
+        if (!accountSessionRestored) return@LaunchedEffect
+        if (lastSpeedTestCompletedRevision != appOpenRevision) return@LaunchedEffect
+        if (lastSpeedTestDecision is StartupApiDecision.AllFailed) return@LaunchedEffect
+        val profile = accountProfile ?: return@LaunchedEffect
+        if (profile.id == null || !autoCheckIn) return@LaunchedEffect
+
+        val attemptKey = "$appOpenRevision:${profile.id}:${profile.username}"
+        if (lastCheckInAttemptKey == attemptKey) return@LaunchedEffect
+        lastCheckInAttemptKey = attemptKey
+
+        val checkInAccountId = "${profile.id}:${profile.username}"
+        if (settingsRepository.autoCheckInCompletedToday(checkInAccountId)) return@LaunchedEffect
+
+        val retryDelaysMillis = listOf(0L, 2_500L, 6_000L)
+        for (waitMillis in retryDelaysMillis) {
+            if (waitMillis > 0L) delay(waitMillis)
+            if (accountProfile?.id != profile.id || accountProfile?.username != profile.username) break
+            if (settingsRepository.autoCheckInCompletedToday(checkInAccountId)) break
+            when (val outcome = accountDataRepository.autoCheckIn(profile)) {
+                AutoCheckInResult.COMPLETED -> {
+                    if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
+                        settingsRepository.markAutoCheckInCompleted(checkInAccountId)
+                        formatAutoCheckInSuccessNotice(outcome)?.let { notice ->
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                                 Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
                             }
                         }
-                        return@LaunchedEffect
                     }
-                    is StartupApiDecision.KeepCurrentOptimal -> Unit
+                    break
                 }
-            }
-
-            if (apiDecision is StartupApiDecision.AllFailed) return@LaunchedEffect
-            if (!accountSessionRestored) return@LaunchedEffect
-
-            var checkInResult: AutoCheckInResult? = null
-            val profile = accountProfile
-            if (profile != null && profile.id != null && autoCheckIn) {
-                val checkInAccountId = "${profile.id}:${profile.username}"
-                if (settingsRepository.autoCheckInCompletedToday(checkInAccountId)) {
-                    checkInResult = AutoCheckInResult.ALREADY_SIGNED
-                } else {
-                    val retryDelaysMillis = listOf(0L, 2_500L, 6_000L)
-                    for (waitMillis in retryDelaysMillis) {
-                        if (waitMillis > 0L) delay(waitMillis)
-                        if (accountProfile?.id != profile.id || accountProfile?.username != profile.username) break
-                        if (settingsRepository.autoCheckInCompletedToday(checkInAccountId)) {
-                            checkInResult = AutoCheckInResult.ALREADY_SIGNED
-                            break
-                        }
-                        when (val outcome = accountDataRepository.autoCheckIn(profile)) {
-                            AutoCheckInResult.COMPLETED -> {
-                                if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
-                                    settingsRepository.markAutoCheckInCompleted(checkInAccountId)
-                                    checkInResult = outcome
-                                }
-                                break
-                            }
-                            AutoCheckInResult.ALREADY_SIGNED -> {
-                                if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
-                                    settingsRepository.markAutoCheckInCompleted(checkInAccountId)
-                                    checkInResult = outcome
-                                }
-                                break
-                            }
-                            AutoCheckInResult.NO_ACTIVE_EVENT -> break
-                            AutoCheckInResult.FAILED -> Unit
-                        }
+                AutoCheckInResult.ALREADY_SIGNED -> {
+                    if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
+                        settingsRepository.markAutoCheckInCompleted(checkInAccountId)
                     }
+                    break
                 }
+                AutoCheckInResult.NO_ACTIVE_EVENT -> break
+                AutoCheckInResult.FAILED -> Unit
             }
-
-            if (lastToastShownRevision != currentRevision) {
-                val notice = formatStartupSummaryNotice(apiDecision, checkInResult)
-                if (notice != null) {
-                    lastToastShownRevision = currentRevision
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        } finally {
-            startupNetworkInFlight.set(false)
         }
     }
 
