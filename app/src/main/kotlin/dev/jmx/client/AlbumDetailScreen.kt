@@ -50,6 +50,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -171,6 +172,7 @@ internal fun AlbumDetailTransitionHost(
     topBarBlurStyle: TopBarBlurStyle = TopBarBlurStyle.GAUSSIAN,
     blockedTags: Set<String> = emptySet(),
     onAddBlockedTag: (String) -> Boolean = { false },
+    accountUserId: String? = null,
 ) {
     val transitionProgress = remember(request.album.id) { Animatable(0f) }
     val coroutineScope = rememberCoroutineScope()
@@ -267,6 +269,7 @@ internal fun AlbumDetailTransitionHost(
             topBarBlurStyle = topBarBlurStyle,
             blockedTags = blockedTags,
             onAddBlockedTag = onAddBlockedTag,
+            accountUserId = accountUserId,
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2f)
@@ -335,6 +338,7 @@ private fun AlbumDetailScreen(
     topBarBlurStyle: TopBarBlurStyle = TopBarBlurStyle.GAUSSIAN,
     blockedTags: Set<String> = emptySet(),
     onAddBlockedTag: (String) -> Boolean = { false },
+    accountUserId: String? = null,
     modifier: Modifier = Modifier,
 ) {
     var state by remember(album.id) { mutableStateOf<AlbumDetailUiState>(AlbumDetailUiState.Loading) }
@@ -347,29 +351,83 @@ private fun AlbumDetailScreen(
     var replyCommentId by rememberSaveable(album.id) { mutableStateOf<String?>(null) }
     var replyCommentUsername by rememberSaveable(album.id) { mutableStateOf<String?>(null) }
     var commentInlineHint by remember(album.id) { mutableStateOf<String?>(null) }
-    var commentCooldownSeconds by remember(album.id) { mutableIntStateOf(0) }
+    var commentCooldownUntilMs by remember(accountUserId) { mutableStateOf(0L) }
+    var commentCooldownMaxMs by remember(accountUserId) { mutableStateOf(COMMENT_GLOBAL_COOLDOWN_MS) }
+    var commentCooldownSeconds by remember(accountUserId) { mutableIntStateOf(0) }
+    var recentCommentHistory by remember(accountUserId) { mutableStateOf<List<CommentHistoryEntry>>(emptyList()) }
     var pendingBlockTag by remember(album.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(commentCooldownSeconds) {
-        if (commentCooldownSeconds > 0) {
-            delay(1_000L)
-            commentCooldownSeconds = (commentCooldownSeconds - 1).coerceAtLeast(0)
-        }
-    }
     var inBookshelf by remember(album.id, bookshelfRepository) {
         mutableStateOf(bookshelfRepository.contains(album.id))
     }
     var resumeEntry by remember(album.id, bookshelfRepository) {
         mutableStateOf(bookshelfRepository.entry(album.id))
     }
+    var savedComicRecord by remember(album.id) { mutableStateOf<ReaderComicRecord?>(null) }
+    var resumeRefreshTick by remember(album.id) { mutableIntStateOf(0) }
     var showBookshelfGroupPicker by remember(album.id) { mutableStateOf(false) }
     var showFavoriteFolderPicker by remember(album.id) { mutableStateOf(false) }
     var favoriteFolderError by remember(album.id) { mutableStateOf<String?>(null) }
     var showDownloadPicker by remember(album.id) { mutableStateOf(false) }
     val applicationContext = LocalContext.current.applicationContext
     val offlineProgress = remember(applicationContext) { OfflineReadingProgressStore(applicationContext) }
+    val comicStateStore = remember(applicationContext) { ReaderComicStateStore(applicationContext) }
+    val commentSafeguardStore = remember(applicationContext) { CommentSafeguardStore(applicationContext) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val hapticFeedback = LocalHapticFeedback.current
     val pageBackdrop = rememberBarBackdrop()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                resumeRefreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(album.id, readerActive, resumeRefreshTick, comicStateStore, bookshelfRepository) {
+        if (!readerActive) {
+            savedComicRecord = comicStateStore.load(album.id)
+            resumeEntry = bookshelfRepository.entry(album.id)
+            inBookshelf = resumeEntry != null
+        }
+    }
+
+    LaunchedEffect(accountUserId, showCommentComposer, resumeRefreshTick, commentSafeguardStore) {
+        val uid = accountUserId?.trim().orEmpty()
+        if (uid.isEmpty()) {
+            commentCooldownUntilMs = 0L
+            commentCooldownMaxMs = COMMENT_GLOBAL_COOLDOWN_MS
+            commentCooldownSeconds = 0
+            recentCommentHistory = emptyList()
+            return@LaunchedEffect
+        }
+        val saved = commentSafeguardStore.loadAccountState(uid)
+        commentCooldownUntilMs = saved.cooldownUntilEpochMs
+        commentCooldownMaxMs = saved.cooldownMaxDurationMs
+        recentCommentHistory = saved.history
+        commentCooldownSeconds = computeRemainingCooldownSeconds(
+            cooldownUntilEpochMs = saved.cooldownUntilEpochMs,
+            maxDurationMs = saved.cooldownMaxDurationMs,
+            nowMillis = System.currentTimeMillis(),
+        )
+    }
+
+    // Recompute remaining seconds from real wall-clock deadline (zero drift across backgrounding).
+    LaunchedEffect(commentCooldownUntilMs, commentCooldownMaxMs) {
+        while (true) {
+            val remaining = computeRemainingCooldownSeconds(
+                cooldownUntilEpochMs = commentCooldownUntilMs,
+                maxDurationMs = commentCooldownMaxMs,
+                nowMillis = System.currentTimeMillis(),
+            )
+            commentCooldownSeconds = remaining
+            if (remaining <= 0) break
+            delay(500L)
+        }
+    }
 
     LaunchedEffect(album.id, repository, retryKey, offline, offlineAlbum?.detail) {
         if (offline) {
@@ -544,7 +602,11 @@ private fun AlbumDetailScreen(
         }
     }
 
-    fun startReading(chapterId: String, pageIndex: Int = 0) {
+    fun startReading(
+        chapterId: String,
+        pageIndex: Int = 0,
+        forceStartFromBeginning: Boolean = false,
+    ) {
         val content = state as? AlbumDetailUiState.Content ?: return
         val source = if (offline) {
             val manifest = offlineManifest
@@ -563,6 +625,7 @@ private fun AlbumDetailScreen(
             initialChapterId = chapterId,
             initialPageIndex = pageIndex,
             source = source,
+            forceStartFromBeginning = forceStartFromBeginning,
         ))
     }
 
@@ -616,17 +679,40 @@ private fun AlbumDetailScreen(
     }
 
     fun submitComment(comment: String) {
-        if (!authenticated) {
+        val uid = accountUserId?.trim().orEmpty()
+        if (!authenticated || uid.isEmpty()) {
             showCommentComposer = false
             commentInlineHint = null
             onRequireLogin()
             return
         }
         val trimmed = comment.trim()
-        if (trimmed.isEmpty() || pendingAction != null || commentCooldownSeconds > 0) return
+        if (trimmed.isEmpty() || pendingAction != null) return
+        val nowCheck = System.currentTimeMillis()
+        val liveRemaining = computeRemainingCooldownSeconds(
+            cooldownUntilEpochMs = commentCooldownUntilMs,
+            maxDurationMs = commentCooldownMaxMs,
+            nowMillis = nowCheck,
+        )
+        if (liveRemaining > 0) {
+            commentCooldownSeconds = liveRemaining
+            commentInlineHint = if (commentCooldownMaxMs >= COMMENT_CIRCUIT_BREAKER_MS) {
+                "账号保护冷却中，请 ${liveRemaining}s 后再试"
+            } else {
+                "发言冷却中，请 ${liveRemaining}s 后再试"
+            }
+            return
+        }
+        if (isDuplicateRecentComment(trimmed, recentCommentHistory, nowCheck)) {
+            commentInlineHint = "与近期评论重复，请修改内容后再发"
+            return
+        }
         val wasReply = replyCommentId != null
         val targetCommentId = replyCommentId
+        val targetReplyUsername = replyCommentUsername
         val beforeContent = state as? AlbumDetailUiState.Content
+        val albumTitle = beforeContent?.detail?.name?.takeIf { it.isNotBlank() } ?: album.name
+        val albumAuthor = beforeContent?.detail?.authors?.joinToString(" / ")?.takeIf { it.isNotBlank() } ?: album.author
         val previousCommentIds = beforeContent?.comments?.items
             ?.let { collectCommentIds(it, targetCommentId) }
             .orEmpty()
@@ -634,6 +720,41 @@ private fun AlbumDetailScreen(
         actionError = null
         commentInlineHint = null
         coroutineScope.launch {
+            suspend fun persistCommentSuccess() {
+                val updated = commentSafeguardStore.recordSuccess(
+                    userId = uid,
+                    albumId = album.id,
+                    albumTitle = albumTitle,
+                    author = albumAuthor,
+                    content = trimmed,
+                    replyToUsername = targetReplyUsername,
+                )
+                commentCooldownUntilMs = updated.cooldownUntilEpochMs
+                commentCooldownMaxMs = updated.cooldownMaxDurationMs
+                recentCommentHistory = updated.history
+                commentCooldownSeconds = computeRemainingCooldownSeconds(
+                    cooldownUntilEpochMs = updated.cooldownUntilEpochMs,
+                    maxDurationMs = updated.cooldownMaxDurationMs,
+                    nowMillis = System.currentTimeMillis(),
+                )
+            }
+
+            suspend fun applyWarningCooldown(rawMessage: String) {
+                val updated = commentSafeguardStore.recordHighRiskWarning(uid)
+                commentCooldownUntilMs = updated.cooldownUntilEpochMs
+                commentCooldownMaxMs = updated.cooldownMaxDurationMs
+                commentCooldownSeconds = computeRemainingCooldownSeconds(
+                    cooldownUntilEpochMs = updated.cooldownUntilEpochMs,
+                    maxDurationMs = updated.cooldownMaxDurationMs,
+                    nowMillis = System.currentTimeMillis(),
+                )
+                commentInlineHint = if (isCommentHighRiskWarning(rawMessage)) {
+                    "${rawMessage.trim()}（已开启 10 分钟保护冷却，已保留草稿）"
+                } else {
+                    formatCommentInlineHint(rawMessage)
+                }
+            }
+
             suspend fun refreshAndVerifyLanded(
                 rawHint: String,
                 statusCode: Int? = null,
@@ -656,6 +777,7 @@ private fun AlbumDetailScreen(
                     targetCommentId = targetCommentId,
                 )
                 if (landed) {
+                    persistCommentSuccess()
                     showCommentComposer = false
                     replyCommentId = null
                     replyCommentUsername = null
@@ -665,10 +787,16 @@ private fun AlbumDetailScreen(
                         if (wasReply) "回复已发表" else "评论已发表",
                         Toast.LENGTH_SHORT,
                     ).show()
+                } else if (isCommentHighRiskWarning(rawHint)) {
+                    applyWarningCooldown(rawHint)
                 } else {
                     commentInlineHint = formatCommentInlineHint(rawHint, statusCode)
                     if (applyRateLimitCooldown) {
-                        commentCooldownSeconds = COMMENT_RATE_LIMIT_COOLDOWN_SECONDS
+                        val fallbackUntil = System.currentTimeMillis() + COMMENT_RATE_LIMIT_COOLDOWN_SECONDS * 1_000L
+                        if (fallbackUntil > commentCooldownUntilMs) {
+                            commentCooldownUntilMs = fallbackUntil
+                            commentCooldownMaxMs = maxOf(commentCooldownMaxMs, COMMENT_GLOBAL_COOLDOWN_MS)
+                        }
                     }
                 }
             }
@@ -678,7 +806,7 @@ private fun AlbumDetailScreen(
                     is JmxResult.Success -> {
                         val rejection = result.value.rejectionMessageOrNull()
                         if (rejection != null) {
-                            if (isCommentRateLimitMessage(rejection)) {
+                            if (isCommentHighRiskWarning(rejection) || isCommentRateLimitMessage(rejection)) {
                                 refreshAndVerifyLanded(
                                     rawHint = rejection,
                                     applyRateLimitCooldown = true,
@@ -687,6 +815,7 @@ private fun AlbumDetailScreen(
                                 commentInlineHint = formatCommentInlineHint(rejection)
                             }
                         } else {
+                            persistCommentSuccess()
                             showCommentComposer = false
                             replyCommentId = null
                             replyCommentUsername = null
@@ -724,7 +853,7 @@ private fun AlbumDetailScreen(
                         } else {
                             val rawMessage = result.error.toUiMessage()
                             val statusCode = (result.error as? JmxError.Http)?.code
-                            if (isCommentRateLimitMessage(rawMessage) || statusCode == 429) {
+                            if (isCommentHighRiskWarning(rawMessage) || isCommentRateLimitMessage(rawMessage) || statusCode == 429) {
                                 refreshAndVerifyLanded(
                                     rawHint = rawMessage,
                                     statusCode = statusCode,
@@ -765,58 +894,67 @@ private fun AlbumDetailScreen(
             }
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    val content = state as? AlbumDetailUiState.Content
-                    if (selectedTab == DETAIL_COMMENTS_TAB) {
-                        openCommentComposer()
-                    } else if (content != null) {
-                        val chapters = visibleChapters
-                        val savedChapterId = if (offline) offlineProgress.chapterId(album.id) else resumeEntry?.lastChapterId
-                        val firstChapter = savedChapterId
-                            ?.let { id -> chapters.firstOrNull { it.id == id } }
-                            ?: chapters.firstOrNull()
-                        if (firstChapter != null) {
-                            startReading(
-                                firstChapter.id,
-                                if (firstChapter.id == savedChapterId) {
-                                    if (offline) offlineProgress.pageIndex(album.id) else resumeEntry?.lastPageIndex ?: 0
-                                } else 0,
-                            )
-                        } else if (offline) {
-                            actionError = "还没有完整下载的章节"
-                        }
-                    }
-                },
-                minWidth = 132.dp,
-                minHeight = 54.dp,
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (selectedTab == DETAIL_COMMENTS_TAB) {
+                FloatingActionButton(
+                    onClick = { openCommentComposer() },
+                    minWidth = 112.dp,
+                    minHeight = 48.dp,
+                    shape = CircleShape,
                 ) {
-                    Icon(
-                        imageVector = if (selectedTab == DETAIL_COMMENTS_TAB) MiuixIcons.Send else MiuixIcons.Play,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MiuixTheme.colorScheme.onPrimary,
-                    )
-                    Text(
-                        text = when {
-                            selectedTab == DETAIL_COMMENTS_TAB -> "发表"
-                            (offline && offlineProgress.chapterId(album.id) != null) || resumeEntry?.lastChapterId != null -> "继续阅读"
-                            else -> "开始观看"
-                        },
-                        style = MiuixTheme.textStyles.button,
-                        color = MiuixTheme.colorScheme.onPrimary,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = MiuixIcons.Send,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MiuixTheme.colorScheme.onPrimary,
+                        )
+                        Text(
+                            text = "发表",
+                            style = MiuixTheme.textStyles.button,
+                            color = MiuixTheme.colorScheme.onPrimary,
+                        )
+                    }
                 }
             }
         },
         floatingActionButtonPosition = FabPosition.End,
     ) { innerPadding ->
+        val effectiveChapterId = if (offline) {
+            offlineProgress.chapterId(album.id)
+        } else {
+            savedComicRecord?.lastChapterId?.takeIf { it.isNotBlank() } ?: resumeEntry?.lastChapterId
+        }
+        val effectivePageIndex = if (offline) {
+            offlineProgress.pageIndex(album.id)
+        } else if (savedComicRecord?.lastChapterId?.isNotBlank() == true) {
+            savedComicRecord?.lastPageIndex ?: 0
+        } else {
+            resumeEntry?.lastPageIndex ?: 0
+        }
+        val effectiveReadChapterIds = remember(offline, savedComicRecord, effectiveChapterId) {
+            if (offline) {
+                effectiveChapterId?.let { setOf(it) }.orEmpty()
+            } else {
+                buildSet {
+                    addAll(savedComicRecord?.readChapterIds.orEmpty())
+                    effectiveChapterId?.takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }
+        val continueChapterIdx = effectiveChapterId?.let { id ->
+            visibleChapters.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+        }
+        val continueLabel = continueChapterIdx?.let { idx ->
+            formatContinueReadingLabel(
+                chapterIndex = idx,
+                pageIndex = effectivePageIndex,
+                totalChapters = visibleChapters.size,
+            )
+        }
         DetailBody(
             album = album,
             state = state,
@@ -829,6 +967,25 @@ private fun AlbumDetailScreen(
             backdrop = pageBackdrop,
             onCoverTargetChanged = onCoverTargetChanged,
             onChapterSelected = { chapter -> startReading(chapter.id) },
+            onStartFromBeginning = {
+                val first = visibleChapters.firstOrNull()
+                if (first != null) {
+                    startReading(first.id, pageIndex = 0, forceStartFromBeginning = true)
+                } else if (offline) {
+                    actionError = "还没有完整下载的章节"
+                }
+            },
+            continueReadingLabel = continueLabel,
+            onContinueReading = {
+                val targetId = effectiveChapterId ?: return@DetailBody
+                if (visibleChapters.any { it.id == targetId }) {
+                    startReading(targetId, pageIndex = effectivePageIndex.coerceAtLeast(0), forceStartFromBeginning = false)
+                } else if (offline) {
+                    actionError = "还没有完整下载的章节"
+                }
+            },
+            readChapterIds = effectiveReadChapterIds,
+            lastReadChapterId = effectiveChapterId,
             onLoadMoreComments = ::loadMoreComments,
             onReplyComment = ::openCommentComposer,
             onLike = ::likeAlbum,
@@ -1019,6 +1176,11 @@ private fun DetailBody(
     backdrop: LayerBackdrop? = null,
     onCoverTargetChanged: (Rect) -> Unit,
     onChapterSelected: (AlbumChapter) -> Unit,
+    onStartFromBeginning: () -> Unit,
+    continueReadingLabel: String?,
+    onContinueReading: () -> Unit,
+    readChapterIds: Set<String>,
+    lastReadChapterId: String?,
     onLoadMoreComments: () -> Unit,
     onReplyComment: (CommentItem) -> Unit,
     onLike: () -> Unit,
@@ -1031,7 +1193,9 @@ private fun DetailBody(
     onRetry: () -> Unit,
 ) {
     val listState = rememberLazyListState()
+    val bodyScope = rememberCoroutineScope()
     val density = LocalDensity.current
+    var catalogReversed by rememberSaveable(album.id) { mutableStateOf(false) }
     val coverTop = innerPadding.calculateTopPadding() + 12.dp
     val targetBounds = with(density) {
         Rect(
@@ -1045,6 +1209,9 @@ private fun DetailBody(
 
     val detail = (state as? AlbumDetailUiState.Content)?.detail
     val comments = (state as? AlbumDetailUiState.Content)?.comments
+    val orderedChapters = remember(chapters, catalogReversed) {
+        orderedCatalogChapters(chapters, reversed = catalogReversed)
+    }
 
     LaunchedEffect(listState, selectedTab, comments?.nextPage, comments?.isLoading, comments?.endReached) {
         if (selectedTab != DETAIL_COMMENTS_TAB || comments == null || comments.isLoading || comments.endReached) {
@@ -1091,7 +1258,7 @@ private fun DetailBody(
             start = DETAIL_HORIZONTAL_PADDING,
             top = coverTop,
             end = DETAIL_HORIZONTAL_PADDING,
-            bottom = 108.dp,
+            bottom = if (selectedTab == DETAIL_COMMENTS_TAB) 96.dp else 32.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
@@ -1113,6 +1280,14 @@ private fun DetailBody(
                 inBookshelf = inBookshelf,
                 onBookshelf = onBookshelf,
                 pendingAction = pendingAction,
+            )
+        }
+        item(key = "reading-ctas") {
+            DetailReadingCapsuleButtons(
+                enabled = detail != null && chapters.isNotEmpty(),
+                continueReadingLabel = continueReadingLabel,
+                onStartFromBeginning = onStartFromBeginning,
+                onContinueReading = onContinueReading,
             )
         }
         item(key = "tabs") {
@@ -1141,12 +1316,114 @@ private fun DetailBody(
                 onSearchRequested = onSearchRequested,
                 onTagLongClick = onTagLongClick,
             )
-            selectedTab == DETAIL_CATALOG_TAB && detail != null -> catalogItems(chapters, onChapterSelected)
+            selectedTab == DETAIL_CATALOG_TAB && detail != null -> catalogItems(
+                chapters = orderedChapters,
+                readChapterIds = readChapterIds,
+                lastReadChapterId = lastReadChapterId,
+                showControls = chapters.size > 1,
+                reversed = catalogReversed,
+                onToggleOrder = { catalogReversed = !catalogReversed },
+                onLocateLastRead = {
+                    val scrollIndex = findChapterScrollItemIndex(
+                        orderedChapters = orderedChapters,
+                        targetChapterId = lastReadChapterId,
+                        headerItemCount = DETAIL_CATALOG_HEADER_ITEM_COUNT,
+                    )
+                    if (scrollIndex != null) {
+                        bodyScope.launch {
+                            listState.animateScrollToItem(scrollIndex)
+                        }
+                    }
+                },
+                onChapterSelected = onChapterSelected,
+            )
             selectedTab == DETAIL_COMMENTS_TAB -> commentsItems(
                 comments = comments,
                 onRetry = onLoadMoreComments,
                 onReplyComment = onReplyComment,
             )
+        }
+    }
+}
+
+@Composable
+private fun DetailReadingCapsuleButtons(
+    enabled: Boolean,
+    continueReadingLabel: String?,
+    onStartFromBeginning: () -> Unit,
+    onContinueReading: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Surface(
+            onClick = { if (enabled) onStartFromBeginning() },
+            enabled = enabled,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(46.dp),
+            shape = CircleShape,
+            color = if (enabled) {
+                MiuixTheme.colorScheme.primary
+            } else {
+                MiuixTheme.colorScheme.surfaceContainerHigh
+            },
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Play,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = if (enabled) {
+                        MiuixTheme.colorScheme.onPrimary
+                    } else {
+                        MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    },
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "开始观看",
+                    style = MiuixTheme.textStyles.button,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (enabled) {
+                        MiuixTheme.colorScheme.onPrimary
+                    } else {
+                        MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    },
+                )
+            }
+        }
+        if (enabled && !continueReadingLabel.isNullOrBlank()) {
+            Surface(
+                onClick = onContinueReading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+                shape = CircleShape,
+                color = MiuixTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MiuixTheme.colorScheme.primary.copy(alpha = 0.45f)),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = continueReadingLabel,
+                        style = MiuixTheme.textStyles.button,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }
@@ -1677,10 +1954,93 @@ private fun androidx.compose.foundation.lazy.LazyListScope.detailInfoItems(
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.catalogItems(
+internal const val DETAIL_CATALOG_HEADER_ITEM_COUNT = 5
+
+internal fun formatContinueReadingLabel(
+    chapterIndex: Int,
+    pageIndex: Int,
+    totalChapters: Int,
+): String {
+    val safePage = pageIndex.coerceAtLeast(0) + 1
+    return if (totalChapters <= 1) {
+        "继续阅读 · 第 $safePage 页"
+    } else {
+        val safeChapter = chapterIndex.coerceAtLeast(0) + 1
+        "继续阅读 · 第 $safeChapter 话 · 第 $safePage 页"
+    }
+}
+
+internal fun orderedCatalogChapters(
     chapters: List<AlbumChapter>,
+    reversed: Boolean,
+): List<IndexedValue<AlbumChapter>> {
+    val indexed = chapters.withIndex().toList()
+    return if (reversed) indexed.asReversed() else indexed
+}
+
+internal fun findChapterScrollItemIndex(
+    orderedChapters: List<IndexedValue<AlbumChapter>>,
+    targetChapterId: String?,
+    headerItemCount: Int = DETAIL_CATALOG_HEADER_ITEM_COUNT,
+): Int? {
+    val target = targetChapterId?.trim().orEmpty()
+    if (target.isEmpty() || orderedChapters.isEmpty()) return null
+    val pos = orderedChapters.indexOfFirst { it.value.id == target }
+    if (pos < 0) return null
+    return headerItemCount.coerceAtLeast(0) + pos
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.catalogItems(
+    chapters: List<IndexedValue<AlbumChapter>>,
+    readChapterIds: Set<String>,
+    lastReadChapterId: String?,
+    showControls: Boolean,
+    reversed: Boolean,
+    onToggleOrder: () -> Unit,
+    onLocateLastRead: () -> Unit,
     onChapterSelected: (AlbumChapter) -> Unit,
 ) {
+    if (showControls) {
+        item(key = "catalog-controls") {
+            val canLocate = lastReadChapterId != null && chapters.any { it.value.id == lastReadChapterId }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    onClick = onToggleOrder,
+                    shape = RoundedCornerShape(8.dp),
+                    color = MiuixTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Text(
+                        text = if (reversed) "当前：倒序" else "当前：正序",
+                        style = MiuixTheme.textStyles.footnote1,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                if (canLocate) {
+                    Surface(
+                        onClick = onLocateLastRead,
+                        shape = RoundedCornerShape(8.dp),
+                        color = MiuixTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MiuixTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    ) {
+                        Text(
+                            text = "定位到上次阅读",
+                            style = MiuixTheme.textStyles.footnote1,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
     if (chapters.isEmpty()) {
         item(key = "catalog-empty") {
             Text(
@@ -1692,15 +2052,28 @@ private fun androidx.compose.foundation.lazy.LazyListScope.catalogItems(
             )
         }
     }
-    itemsIndexed(
+    items(
         items = chapters,
-        key = { _, chapter -> chapter.id },
-    ) { index, chapter ->
+        key = { it.value.id },
+    ) { indexedChapter ->
+        val originalIndex = indexedChapter.index
+        val chapter = indexedChapter.value
+        val isLastRead = chapter.id == lastReadChapterId
+        val isRead = chapter.id in readChapterIds
         Surface(
             onClick = { onChapterSelected(chapter) },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(8.dp),
-            color = MiuixTheme.colorScheme.surfaceContainerHigh,
+            color = if (isRead && !isLastRead) {
+                MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
+            } else {
+                MiuixTheme.colorScheme.surfaceContainerHigh
+            },
+            border = if (isLastRead) {
+                BorderStroke(1.dp, MiuixTheme.colorScheme.primary)
+            } else {
+                null
+            },
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -1712,24 +2085,51 @@ private fun androidx.compose.foundation.lazy.LazyListScope.catalogItems(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Text(
-                        text = chapter.displayName(index),
+                        text = chapter.displayName(originalIndex),
                         style = MiuixTheme.textStyles.body2,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MiuixTheme.colorScheme.onSurface,
+                        fontWeight = if (isRead && !isLastRead) FontWeight.Normal else FontWeight.SemiBold,
+                        color = if (isRead && !isLastRead) {
+                            MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        } else {
+                            MiuixTheme.colorScheme.onSurface
+                        },
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = "JM${chapter.id}",
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "JM${chapter.id}",
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        if (isLastRead) {
+                            Text(
+                                text = "上次看到",
+                                style = MiuixTheme.textStyles.footnote2,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.primary,
+                            )
+                        } else if (isRead) {
+                            Text(
+                                text = "已读",
+                                style = MiuixTheme.textStyles.footnote2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
                 }
                 Icon(
                     imageVector = MiuixIcons.Play,
-                    contentDescription = "观看${chapter.displayName(index)}",
+                    contentDescription = "观看${chapter.displayName(originalIndex)}",
                     modifier = Modifier.size(20.dp),
-                    tint = MiuixTheme.colorScheme.primary,
+                    tint = if (isRead && !isLastRead) {
+                        MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    } else {
+                        MiuixTheme.colorScheme.primary
+                    },
                 )
             }
         }
