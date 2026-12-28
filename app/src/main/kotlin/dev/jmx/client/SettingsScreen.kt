@@ -96,6 +96,8 @@ internal fun SettingsScreen(
     onSimulateComicUpdates: () -> Unit = {},
     onClearComicUpdates: () -> Unit = {},
     onBlockedTagsChanged: (Set<String>) -> Unit = {},
+    autoApiSpeedTest: Boolean = true,
+    onAutoApiSpeedTestChanged: (Boolean) -> Unit = {},
     backdrop: LayerBackdrop? = null,
 ) {
     var showClearConfirmation by remember { mutableStateOf(false) }

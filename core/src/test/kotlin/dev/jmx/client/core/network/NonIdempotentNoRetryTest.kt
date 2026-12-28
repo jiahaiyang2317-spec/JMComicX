@@ -2,10 +2,8 @@ package dev.jmx.client.core.network
 
 import dev.jmx.client.core.protocol.ApiRoute
 import okhttp3.Call
-import okhttp3.Callback
+import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
-import okio.Timeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,19 +13,11 @@ import org.junit.Test
 class NonIdempotentNoRetryTest {
 
     private class RecordingCallFactory : Call.Factory {
+        private val backing = OkHttpClient()
         val captured = mutableListOf<Request>()
         override fun newCall(request: Request): Call {
             captured += request
-            return object : Call {
-                override fun request(): Request = request
-                override fun execute(): Response = throw UnsupportedOperationException()
-                override fun enqueue(responseCallback: Callback) = throw UnsupportedOperationException()
-                override fun cancel() = Unit
-                override fun isExecuted(): Boolean = false
-                override fun isCanceled(): Boolean = false
-                override fun timeout(): Timeout = Timeout.NONE
-                override fun clone(): Call = this
-            }
+            return backing.newCall(request)
         }
     }
 

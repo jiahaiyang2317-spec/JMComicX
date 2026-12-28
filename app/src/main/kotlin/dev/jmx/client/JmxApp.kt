@@ -353,37 +353,93 @@ internal fun JmxApp(
         accountProfile?.id,
         accountProfile?.username,
         autoCheckIn,
+        autoApiSpeedTest,
         accountSessionRestored,
         foregroundRevision,
         accountDataRepository,
         settingsRepository,
     ) {
-        val profile = accountProfile
-        if (profile == null || profile.id == null || !autoCheckIn || !accountSessionRestored) return@LaunchedEffect
-        val checkInAccountId = "${profile.id}:${profile.username}"
-        if (settingsRepository.autoCheckInCompletedToday(checkInAccountId)) return@LaunchedEffect
-        val retryDelaysMillis = listOf(0L, 2_500L, 6_000L)
-        for (waitMillis in retryDelaysMillis) {
-            if (waitMillis > 0L) delay(waitMillis)
-            if (accountProfile?.id != profile.id || accountProfile?.username != profile.username) return@LaunchedEffect
-            if (settingsRepository.autoCheckInCompletedToday(checkInAccountId)) return@LaunchedEffect
-            when (accountDataRepository.autoCheckIn(profile)) {
-                AutoCheckInResult.COMPLETED -> {
-                    if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
-                        settingsRepository.markAutoCheckInCompleted(checkInAccountId)
-                        Toast.makeText(context, "已自动完成今日签到", Toast.LENGTH_SHORT).show()
-                    }
-                    return@LaunchedEffect
+        if (!startupNetworkInFlight.compareAndSet(false, true)) return@LaunchedEffect
+        try {
+            var apiDecision: StartupApiDecision? = null
+            val nowMillis = System.currentTimeMillis()
+            if (shouldRunAutoSpeedTest(autoApiSpeedTest, settingsRepository.lastAutoApiSpeedTestAtMillis(), nowMillis)) {
+                val currentApiUrl = settingsRepository.endpointSnapshot().activeApiUrl
+                val probes = try {
+                    settingsRepository.probeAllApiEndpoints()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
                 }
-                AutoCheckInResult.ALREADY_SIGNED -> {
-                    if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
-                        settingsRepository.markAutoCheckInCompleted(checkInAccountId)
+                settingsRepository.markAutoApiSpeedTestCompleted(System.currentTimeMillis())
+                val decision = decideStartupApiSwitch(currentApiUrl, probes)
+                apiDecision = decision
+                when (decision) {
+                    is StartupApiDecision.SwitchTo -> {
+                        val switchResult = settingsRepository.useApiEndpoint(decision.url)
+                        if (switchResult is dev.jmx.client.core.result.JmxResult.Success && homeState is HomeUiState.Error) {
+                            homeRequestId++
+                        }
                     }
-                    return@LaunchedEffect
+                    StartupApiDecision.AllFailed -> {
+                        val notice = formatStartupSummaryNotice(decision, null)
+                        if (notice != null) {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        return@LaunchedEffect
+                    }
+                    is StartupApiDecision.KeepCurrentOptimal -> Unit
                 }
-                AutoCheckInResult.NO_ACTIVE_EVENT -> return@LaunchedEffect
-                AutoCheckInResult.FAILED -> Unit
             }
+
+            var checkInResult: AutoCheckInResult? = null
+            val profile = accountProfile
+            if (profile != null && profile.id != null && autoCheckIn && accountSessionRestored) {
+                val checkInAccountId = "${profile.id}:${profile.username}"
+                if (!settingsRepository.autoCheckInCompletedToday(checkInAccountId)) {
+                    val retryDelaysMillis = listOf(0L, 2_500L, 6_000L)
+                    for (waitMillis in retryDelaysMillis) {
+                        if (waitMillis > 0L) delay(waitMillis)
+                        if (accountProfile?.id != profile.id || accountProfile?.username != profile.username) break
+                        if (settingsRepository.autoCheckInCompletedToday(checkInAccountId)) break
+                        when (val outcome = accountDataRepository.autoCheckIn(profile)) {
+                            AutoCheckInResult.COMPLETED -> {
+                                if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
+                                    settingsRepository.markAutoCheckInCompleted(checkInAccountId)
+                                    checkInResult = outcome
+                                }
+                                break
+                            }
+                            AutoCheckInResult.ALREADY_SIGNED -> {
+                                if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
+                                    settingsRepository.markAutoCheckInCompleted(checkInAccountId)
+                                    checkInResult = outcome
+                                }
+                                break
+                            }
+                            AutoCheckInResult.NO_ACTIVE_EVENT -> break
+                            AutoCheckInResult.FAILED -> Unit
+                        }
+                    }
+                }
+            }
+
+            val shouldShowSummary = apiDecision != null || checkInResult == AutoCheckInResult.COMPLETED ||
+                (checkInResult == AutoCheckInResult.ALREADY_SIGNED && !startupNoticeShown)
+            if (shouldShowSummary) {
+                val notice = formatStartupSummaryNotice(apiDecision, checkInResult)
+                if (notice != null) {
+                    startupNoticeShown = true
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        } finally {
+            startupNetworkInFlight.set(false)
         }
     }
 
