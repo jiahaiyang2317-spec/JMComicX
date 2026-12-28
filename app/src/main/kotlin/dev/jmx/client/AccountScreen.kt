@@ -1,6 +1,11 @@
 package dev.jmx.client
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -8,6 +13,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,17 +25,24 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,13 +75,16 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.icon.extended.Contacts
+import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Download
 import top.yukonga.miuix.kmp.icon.extended.Edit
 import top.yukonga.miuix.kmp.icon.extended.Favorites
@@ -84,6 +100,40 @@ internal data class LoginUiFailure(
     val title: String,
     val message: String,
 )
+
+internal enum class LoginDialogMode {
+    RE_LOGIN,
+    ADD_ACCOUNT,
+}
+
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+internal fun openExternalUrlSafely(context: Context, url: String) {
+    val activity = context.findActivity()
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        if (activity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val launchContext = activity ?: context
+    runCatching {
+        launchContext.startActivity(intent)
+    }.onFailure {
+        val copied = runCatching {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText("JMComicX 注册链接", url))
+            true
+        }.getOrDefault(false)
+        val message = if (copied) {
+            "未找到可用浏览器，已复制链接"
+        } else {
+            "无法打开链接，请手动访问：$url"
+        }
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+}
 
 @Composable
 internal fun AccountScreen(
@@ -102,6 +152,10 @@ internal fun AccountScreen(
     customAvatarFileName: String? = null,
     onCustomAvatarChanged: (String?) -> Unit = {},
     onCommentsHistory: () -> Unit = {},
+    accountKey: String? = null,
+    savedAccounts: List<StoredAccountSnapshot> = emptyList(),
+    isSwitchingAccount: Boolean = false,
+    onOpenAccountSwitcher: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -113,17 +167,22 @@ internal fun AccountScreen(
             ?.let { File(context.filesDir, it) }
             ?.takeIf { it.isFile && it.exists() }
     }
+    val currentAccountKey by rememberUpdatedState(accountKey)
+    val currentOnCustomAvatarChanged by rememberUpdatedState(onCustomAvatarChanged)
     val avatarPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri == null || avatarUpdating) return@rememberLauncherForActivityResult
+        val targetAccountKey = currentAccountKey
         avatarUpdating = true
         scope.launch {
             try {
                 val savedFileName = withContext(Dispatchers.IO) {
-                    saveCustomAvatar(context, uri)
+                    saveCustomAvatar(context, uri, targetAccountKey)
                 }
-                onCustomAvatarChanged(savedFileName)
+                if (currentAccountKey == targetAccountKey) {
+                    currentOnCustomAvatarChanged(savedFileName)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -169,13 +228,20 @@ internal fun AccountScreen(
                 enabled = !avatarUpdating,
                 onClick = {
                     showAvatarActions = false
+                    val targetAccountKey = currentAccountKey
                     avatarUpdating = true
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
-                                cleanupOldCustomAvatars(context.filesDir, keepFileName = null)
+                                cleanupOldCustomAvatars(
+                                    filesDir = context.filesDir,
+                                    accountKey = targetAccountKey,
+                                    keepFileName = null,
+                                )
                             }
-                            onCustomAvatarChanged(null)
+                            if (currentAccountKey == targetAccountKey) {
+                                currentOnCustomAvatarChanged(null)
+                            }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
@@ -212,7 +278,7 @@ internal fun AccountScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = profile == null, onClick = onLoginRequested)
+                    .clickable(enabled = profile == null && !isSwitchingAccount, onClick = onLoginRequested)
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -220,7 +286,7 @@ internal fun AccountScreen(
                     localFile = customAvatarFile,
                     url = avatarUrl,
                     username = profile?.username ?: "未登录",
-                    enabled = !avatarUpdating,
+                    enabled = !avatarUpdating && !isSwitchingAccount,
                     onClick = {
                         if (customAvatarFile == null) {
                             launchAvatarPicker()
@@ -263,6 +329,36 @@ internal fun AccountScreen(
                                 text = "UID $uid",
                                 style = MiuixTheme.textStyles.footnote2,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
+                }
+                if (profile != null || savedAccounts.isNotEmpty()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        onClick = onOpenAccountSwitcher,
+                        enabled = !isSwitchingAccount,
+                        shape = CircleShape,
+                        color = MiuixTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (isSwitchingAccount) {
+                                CircularProgressIndicator(size = 14.dp, strokeWidth = 2.dp)
+                            }
+                            Text(
+                                text = if (isSwitchingAccount) "切换中" else "切换账号",
+                                style = MiuixTheme.textStyles.footnote1,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isSwitchingAccount) {
+                                    MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                } else {
+                                    MiuixTheme.colorScheme.primary
+                                },
+                                maxLines = 1,
                             )
                         }
                     }
@@ -359,6 +455,7 @@ internal fun AccountScreen(
         if (profile != null) item(key = "account-logout") {
             TextButton(
                 text = "退出登录",
+                enabled = !isSwitchingAccount,
                 onClick = onLogout,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -434,7 +531,12 @@ private const val CUSTOM_AVATAR_MAX_DIMENSION = 512
 private const val CUSTOM_AVATAR_FILE_PREFIX = "custom_avatar_"
 private const val CUSTOM_AVATAR_FILE_SUFFIX = ".png"
 
-private fun saveCustomAvatar(context: Context, uri: Uri): String {
+private fun accountAvatarPrefix(accountKey: String?): String =
+    accountKey?.takeIf { it.isNotBlank() }
+        ?.let { "${CUSTOM_AVATAR_FILE_PREFIX}${safeAccountAvatarHash(it)}_" }
+        ?: CUSTOM_AVATAR_FILE_PREFIX
+
+private fun saveCustomAvatar(context: Context, uri: Uri, accountKey: String?): String {
     val source = ImageDecoder.createSource(context.contentResolver, uri)
     val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -448,7 +550,8 @@ private fun saveCustomAvatar(context: Context, uri: Uri): String {
             decoder.setTargetSize(targetWidth, targetHeight)
         }
     }
-    val fileName = "$CUSTOM_AVATAR_FILE_PREFIX${System.currentTimeMillis()}$CUSTOM_AVATAR_FILE_SUFFIX"
+    val prefix = accountAvatarPrefix(accountKey)
+    val fileName = "$prefix${System.currentTimeMillis()}$CUSTOM_AVATAR_FILE_SUFFIX"
     val targetFile = File(context.filesDir, fileName)
     try {
         FileOutputStream(targetFile).use { stream ->
@@ -463,16 +566,24 @@ private fun saveCustomAvatar(context: Context, uri: Uri): String {
     } finally {
         bitmap.recycle()
     }
-    cleanupOldCustomAvatars(context.filesDir, keepFileName = fileName)
+    cleanupOldCustomAvatars(context.filesDir, accountKey = accountKey, keepFileName = fileName)
     return fileName
 }
 
-private fun cleanupOldCustomAvatars(filesDir: File, keepFileName: String? = null) {
+private fun cleanupOldCustomAvatars(
+    filesDir: File,
+    accountKey: String?,
+    keepFileName: String? = null,
+) {
+    val prefix = accountAvatarPrefix(accountKey)
     filesDir.listFiles { file ->
-        file.isFile &&
-            file.name.startsWith(CUSTOM_AVATAR_FILE_PREFIX) &&
-            file.name.endsWith(CUSTOM_AVATAR_FILE_SUFFIX) &&
-            file.name != keepFileName
+        if (!file.isFile || !file.name.startsWith(prefix) || !file.name.endsWith(CUSTOM_AVATAR_FILE_SUFFIX)) {
+            return@listFiles false
+        }
+        if (file.name == keepFileName) return@listFiles false
+        val middle = file.name.removePrefix(prefix).removeSuffix(CUSTOM_AVATAR_FILE_SUFFIX)
+        // Ensures unhashed (logged-out) cleanup only touches legacy timestamped files, never hashed account avatars.
+        middle.isNotEmpty() && middle.all { it.isDigit() }
     }?.forEach { stale -> stale.delete() }
 }
 
@@ -541,16 +652,27 @@ internal fun AccountLoginDialog(
     failure: LoginUiFailure?,
     onDismiss: () -> Unit,
     onSubmit: (username: String, password: String) -> Unit,
+    mode: LoginDialogMode = LoginDialogMode.RE_LOGIN,
 ) {
+    val context = LocalContext.current
     var username by remember(show, initialUsername) { mutableStateOf(initialUsername) }
     var password by remember(show) { mutableStateOf("") }
     var passwordVisible by remember(show) { mutableStateOf(false) }
+    LaunchedEffect(show) {
+        if (!show) {
+            password = ""
+            passwordVisible = false
+        }
+    }
     val canSubmit = username.isNotBlank() && password.isNotBlank() && !submitting
+    val title = if (mode == LoginDialogMode.ADD_ACCOUNT) "添加新账号" else "账号登录"
+    val summary = failure?.let { "${it.title}：${it.message}" }
+        ?: if (mode == LoginDialogMode.ADD_ACCOUNT) "登录失败或取消不会影响当前已登录账号。" else null
 
     WindowDialog(
         show = show,
-        title = "账号登录",
-        summary = failure?.let { "${it.title}：${it.message}" },
+        title = title,
+        summary = summary,
         onDismissRequest = { if (!submitting) onDismiss() },
     ) {
         TextField(
@@ -589,7 +711,12 @@ internal fun AccountLoginDialog(
             },
             modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(14.dp))
+        SignupLinksRow(
+            enabled = !submitting,
+            onOpenUrl = { url -> openExternalUrlSafely(context, url) },
+        )
+        Spacer(modifier = Modifier.height(14.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -608,5 +735,282 @@ internal fun AccountLoginDialog(
                 colors = ButtonDefaults.textButtonColorsPrimary(),
             )
         }
+    }
+}
+
+@Composable
+internal fun AccountSwitcherDialog(
+    show: Boolean,
+    accounts: List<StoredAccountSnapshot>,
+    activeAccountKey: String?,
+    imageHost: String,
+    isSwitching: Boolean,
+    onDismiss: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onRemoveAccount: (String) -> Unit,
+    onAddAccount: () -> Unit,
+) {
+    val context = LocalContext.current
+    var pendingRemoveKey by remember(show) { mutableStateOf<String?>(null) }
+    LaunchedEffect(show) {
+        if (!show) pendingRemoveKey = null
+    }
+    LaunchedEffect(accounts) {
+        if (pendingRemoveKey != null && accounts.none { it.accountKey == pendingRemoveKey }) {
+            pendingRemoveKey = null
+        }
+    }
+
+    WindowDialog(
+        show = show,
+        title = "切换账号",
+        summary = if (accounts.isEmpty()) {
+            "暂无已保存账号，可添加新账号或前往官网注册。"
+        } else {
+            "最多保存 $MAX_SAVED_ACCOUNTS 个账号，点击立即热切换。"
+        },
+        onDismissRequest = { if (!isSwitching) onDismiss() },
+    ) {
+        if (accounts.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 300.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                accounts.forEach { snapshot ->
+                    key(snapshot.accountKey) {
+                    val isActive = snapshot.accountKey == activeAccountKey
+                    val confirmingRemove = pendingRemoveKey == snapshot.accountKey
+                    val displayName = snapshot.profile?.username?.takeIf { it.isNotBlank() } ?: snapshot.accountKey
+                    val hasValidAvs = remember(snapshot.cookies, show) {
+                        hasLiveAvsCookie(snapshot.cookies, System.currentTimeMillis())
+                    }
+                    val localAvatar = remember(context.filesDir, snapshot.customAvatarFileName) {
+                        snapshot.customAvatarFileName
+                            ?.takeIf { it.isNotBlank() && !it.contains('/') && !it.contains('\\') }
+                            ?.let { File(context.filesDir, it) }
+                            ?.takeIf { it.isFile && it.exists() }
+                    }
+                    val avatarUrl = remember(snapshot.profile?.avatar, imageHost) {
+                        resolveUserAvatarUrl(imageHost, snapshot.profile?.avatar)
+                    }
+                    Surface(
+                        onClick = {
+                            if (!confirmingRemove) {
+                                onSwitchAccount(snapshot.accountKey)
+                            }
+                        },
+                        enabled = !isSwitching,
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isActive) {
+                            MiuixTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                        } else {
+                            MiuixTheme.colorScheme.surfaceContainerHigh
+                        },
+                        border = if (isActive) {
+                            BorderStroke(1.dp, MiuixTheme.colorScheme.primary.copy(alpha = 0.45f))
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(MiuixTheme.colorScheme.surface),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val model: Any? = localAvatar ?: avatarUrl
+                                    if (model == null) {
+                                        Icon(
+                                            imageVector = MiuixIcons.Contacts,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                            tint = MiuixTheme.colorScheme.onSurfaceContainerVariant,
+                                        )
+                                    } else {
+                                        SubcomposeAsyncImage(
+                                            model = model,
+                                            contentDescription = "$displayName 的头像",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                            error = {
+                                                Icon(
+                                                    imageVector = MiuixIcons.Contacts,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(20.dp),
+                                                    tint = MiuixTheme.colorScheme.onSurfaceContainerVariant,
+                                                )
+                                            },
+                                            success = { SubcomposeAsyncImageContent() },
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = displayName,
+                                        style = MiuixTheme.textStyles.body2,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val statusText = buildString {
+                                        snapshot.profile?.id?.let { uid -> append("UID $uid · ") }
+                                        when {
+                                            isActive -> append("当前使用")
+                                            hasValidAvs -> append("可直接切换")
+                                            else -> append("切换时尝试自动重登")
+                                        }
+                                    }
+                                    Text(
+                                        text = statusText,
+                                        style = MiuixTheme.textStyles.footnote2,
+                                        color = if (isActive) {
+                                            MiuixTheme.colorScheme.primary
+                                        } else {
+                                            MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isActive) {
+                                    Icon(
+                                        imageVector = MiuixIcons.Basic.Check,
+                                        contentDescription = "当前账号",
+                                        tint = MiuixTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .padding(end = 4.dp)
+                                            .size(18.dp),
+                                    )
+                                }
+                                IconButton(
+                                    enabled = !isSwitching,
+                                    onClick = {
+                                        pendingRemoveKey = if (confirmingRemove) null else snapshot.accountKey
+                                    },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = MiuixIcons.Delete,
+                                        contentDescription = "移除 $displayName",
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            if (confirmingRemove) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = if (isActive) "移除当前账号？" else "确认移除？",
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        color = MiuixTheme.colorScheme.error,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        text = "取消",
+                                        enabled = !isSwitching,
+                                        onClick = { pendingRemoveKey = null },
+                                    )
+                                    TextButton(
+                                        text = "移除",
+                                        enabled = !isSwitching,
+                                        onClick = {
+                                            pendingRemoveKey = null
+                                            onRemoveAccount(snapshot.accountKey)
+                                        },
+                                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+        TextButton(
+            text = if (isSwitching) "切换中..." else "添加新账号",
+            enabled = !isSwitching,
+            onClick = onAddAccount,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.textButtonColorsPrimary(),
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        SignupLinksRow(
+            enabled = !isSwitching,
+            onOpenUrl = { url -> openExternalUrlSafely(context, url) },
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        TextButton(
+            text = "关闭",
+            enabled = !isSwitching,
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun SignupLinksRow(
+    enabled: Boolean,
+    onOpenUrl: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "没有账号？",
+            style = MiuixTheme.textStyles.footnote1,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        Text(
+            text = "官网注册",
+            style = MiuixTheme.textStyles.footnote1,
+            fontWeight = FontWeight.Medium,
+            color = if (enabled) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier
+                .clickable(enabled = enabled) { onOpenUrl(OFFICIAL_SIGNUP_URL) }
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+        Text(
+            text = "·",
+            style = MiuixTheme.textStyles.footnote1,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        Text(
+            text = "备用发布页",
+            style = MiuixTheme.textStyles.footnote1,
+            fontWeight = FontWeight.Medium,
+            color = if (enabled) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier
+                .clickable(enabled = enabled) { onOpenUrl(BACKUP_PUBLISH_URL) }
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+        )
     }
 }

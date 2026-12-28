@@ -161,8 +161,8 @@ internal fun JmxApp(
     var favoriteSortDirection by remember(settingsRepository) {
         mutableStateOf(settingsRepository.favoriteSortDirection())
     }
-    var customAvatarFileName by remember(settingsRepository) {
-        mutableStateOf(settingsRepository.customAvatarFileName())
+    var customAvatarFileName by remember(accountRepository) {
+        mutableStateOf(accountRepository.currentCustomAvatarFileName())
     }
     var blockedTags by remember(settingsRepository) {
         mutableStateOf(settingsRepository.blockedTags())
@@ -246,11 +246,17 @@ internal fun JmxApp(
         catch (_: Exception) { Toast.makeText(context, "下载任务恢复失败，可在离线下载页重试", Toast.LENGTH_LONG).show() }
     }
     var accountProfile by remember(accountRepository) { mutableStateOf(accountRepository.restore()) }
+    var savedAccounts by remember(accountRepository) { mutableStateOf(accountRepository.savedAccounts()) }
+    var activeAccountKey by remember(accountRepository) { mutableStateOf(accountRepository.activeAccountKey()) }
+    var isSwitchingAccount by remember { mutableStateOf(false) }
+    var showAccountSwitcher by remember { mutableStateOf(false) }
     LaunchedEffect(albumUpdateCenter, accountProfile?.id, accountProfile?.username) { albumUpdateCenter.loadSnapshot() }
     var accountSessionRevision by rememberSaveable { mutableIntStateOf(0) }
     val favoriteSelection = remember(accountSessionRevision, accountProfile?.id) { FavoriteCollectionSelection() }
     val historyRemoval = remember(accountSessionRevision, accountProfile?.id) { HistoryRemovalController() }
     var showLogin by rememberSaveable { mutableStateOf(false) }
+    var loginDialogMode by remember { mutableStateOf(LoginDialogMode.RE_LOGIN) }
+    var loginInitialUsername by remember { mutableStateOf(accountRepository.lastUsername()) }
     var loginSubmitting by remember { mutableStateOf(false) }
     var loginFailure by remember { mutableStateOf<LoginUiFailure?>(null) }
     var pendingProtectedPage by remember { mutableStateOf<JmxRoute?>(null) }
@@ -286,9 +292,174 @@ internal fun JmxApp(
         label = "HomeSearchProgress",
     ) { visible -> if (visible) 1f else 0f }
 
+    fun refreshAccountSnapshot() {
+        savedAccounts = accountRepository.savedAccounts()
+        activeAccountKey = accountRepository.activeAccountKey()
+        customAvatarFileName = accountRepository.currentCustomAvatarFileName()
+    }
+
+    fun applyAccountChange(
+        newProfile: AccountProfile?,
+        newAvatarFileName: String?,
+        newActiveKey: String?,
+    ) {
+        accountProfile = newProfile
+        customAvatarFileName = newAvatarFileName
+        activeAccountKey = newActiveKey
+        savedAccounts = accountRepository.savedAccounts()
+        loginFailure = null
+        accountSessionRevision++
+        coroutineScope.launch {
+            albumUpdateCenter.resetForAccountSwitch()
+        }
+    }
+
     fun requestLogin() {
+        loginDialogMode = LoginDialogMode.RE_LOGIN
+        loginInitialUsername = accountRepository.lastUsername()
         loginFailure = null
         showLogin = true
+    }
+
+    fun requestAddAccount() {
+        loginDialogMode = LoginDialogMode.ADD_ACCOUNT
+        loginInitialUsername = ""
+        loginFailure = null
+        showLogin = true
+    }
+
+    fun handleLogout() {
+        if (isSwitchingAccount || loginSubmitting) return
+        isSwitchingAccount = true
+        coroutineScope.launch {
+            try {
+                val res = accountRepository.logoutCurrent()
+                applyAccountChange(
+                    newProfile = res.nextProfile,
+                    newAvatarFileName = res.nextAvatarFileName,
+                    newActiveKey = res.nextAccountKey,
+                )
+                val notice = when {
+                    res.exitedUsername != null && res.nextProfile != null ->
+                        "已退出 ${res.exitedUsername}，已切换至 ${res.nextProfile.username}"
+                    res.exitedUsername != null -> "已退出 ${res.exitedUsername}"
+                    else -> "已退出登录"
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    Toast.makeText(context, error.message ?: "退出登录失败", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                isSwitchingAccount = false
+            }
+        }
+    }
+
+    fun handleSwitchAccount(targetKey: String) {
+        if (isSwitchingAccount || loginSubmitting) return
+        isSwitchingAccount = true
+        coroutineScope.launch {
+            try {
+                when (val result = accountRepository.switchToAccount(targetKey)) {
+                    is SwitchAccountResult.Switched -> {
+                        val sameAccount = targetKey == activeAccountKey && !result.reloggedIn
+                        applyAccountChange(
+                            newProfile = result.profile,
+                            newAvatarFileName = result.customAvatarFileName,
+                            newActiveKey = accountRepository.activeAccountKey(),
+                        )
+                        showAccountSwitcher = false
+                        if (!sameAccount) {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    "已切换至 ${result.profile.username}",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    }
+                    is SwitchAccountResult.NeedsReLogin -> {
+                        showAccountSwitcher = false
+                        refreshAccountSnapshot()
+                        loginDialogMode = LoginDialogMode.RE_LOGIN
+                        loginInitialUsername = result.username
+                        loginFailure = LoginUiFailure(
+                            title = "会话已过期",
+                            message = "${result.username} 需要重新登录（${result.failure.error.toUiMessage()}）",
+                        )
+                        showLogin = true
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            Toast.makeText(
+                                context,
+                                "会话已过期，请重新登录 ${result.username}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                    is SwitchAccountResult.Missing -> {
+                        refreshAccountSnapshot()
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            Toast.makeText(context, "账号不存在，列表已刷新", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    Toast.makeText(context, error.message ?: "切换账号失败", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                isSwitchingAccount = false
+            }
+        }
+    }
+
+    fun handleRemoveAccount(targetKey: String) {
+        if (isSwitchingAccount || loginSubmitting) return
+        isSwitchingAccount = true
+        coroutineScope.launch {
+            try {
+                val res = accountRepository.removeAccount(targetKey)
+                if (res.exitedUsername != null) {
+                    applyAccountChange(
+                        newProfile = res.nextProfile,
+                        newAvatarFileName = res.nextAvatarFileName,
+                        newActiveKey = res.nextAccountKey,
+                    )
+                    if (res.nextProfile == null) {
+                        showAccountSwitcher = false
+                    }
+                    val notice = if (res.nextProfile != null) {
+                        "已移除 ${res.exitedUsername}，已切换至 ${res.nextProfile.username}"
+                    } else {
+                        "已移除 ${res.exitedUsername}"
+                    }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    refreshAccountSnapshot()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        Toast.makeText(context, "已移除账号", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    Toast.makeText(context, error.message ?: "移除账号失败", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                isSwitchingAccount = false
+            }
+        }
     }
 
     fun navigateAccount(page: JmxRoute) {
@@ -348,6 +519,7 @@ internal fun JmxApp(
     LaunchedEffect(accountRepository) {
         try {
             accountRepository.restoreSession()?.let { accountProfile = it }
+            refreshAccountSnapshot()
         } finally {
             accountSessionRestored = true
         }
@@ -850,11 +1022,7 @@ internal fun JmxApp(
                                             profile = accountProfile,
                                             imageHost = homeRepository.currentImageHost,
                                             onLoginRequested = ::requestLogin,
-                                            onLogout = {
-                                                accountRepository.logout()
-                                                accountProfile = null
-                                                loginFailure = null
-                                            },
+                                            onLogout = ::handleLogout,
                                             onFavorites = { openProtectedAccountPage(JmxRoute.FAVORITES) },
                                             onHistory = { openProtectedAccountPage(JmxRoute.HISTORY) },
                                             onCommentsHistory = { openProtectedAccountPage(JmxRoute.COMMENTS_HISTORY) },
@@ -867,9 +1035,13 @@ internal fun JmxApp(
                                                 .let { countPendingFavorites(it, albumFavoriteIds) },
                                             customAvatarFileName = customAvatarFileName,
                                             onCustomAvatarChanged = { fileName ->
-                                                customAvatarFileName = fileName
-                                                settingsRepository.setCustomAvatarFileName(fileName)
+                                                accountRepository.updateCustomAvatarFileName(fileName)
+                                                refreshAccountSnapshot()
                                             },
+                                            accountKey = activeAccountKey,
+                                            savedAccounts = savedAccounts,
+                                            isSwitchingAccount = isSwitchingAccount,
+                                            onOpenAccountSwitcher = { showAccountSwitcher = true },
                                         )
                                         }
                                     }
@@ -1065,9 +1237,13 @@ internal fun JmxApp(
                                     onDownloads = { navigateAccount(JmxRoute.DOWNLOADS) },
                                     customAvatarFileName = customAvatarFileName,
                                     onCustomAvatarChanged = { fileName ->
-                                        customAvatarFileName = fileName
-                                        settingsRepository.setCustomAvatarFileName(fileName)
+                                        accountRepository.updateCustomAvatarFileName(fileName)
+                                        refreshAccountSnapshot()
                                     },
+                                    accountKey = activeAccountKey,
+                                    savedAccounts = savedAccounts,
+                                    isSwitchingAccount = isSwitchingAccount,
+                                    onOpenAccountSwitcher = { showAccountSwitcher = true },
                                 )
                                 JmxRoute.COMMENTS_HISTORY -> CommentHistoryScreen(
                                     innerPadding = innerPadding,
@@ -1323,26 +1499,32 @@ internal fun JmxApp(
 
         AccountLoginDialog(
             show = showLogin,
-            initialUsername = accountRepository.lastUsername(),
+            initialUsername = if (loginDialogMode == LoginDialogMode.ADD_ACCOUNT) "" else loginInitialUsername,
             submitting = loginSubmitting,
             failure = loginFailure,
+            mode = loginDialogMode,
             onDismiss = {
                 if (!loginSubmitting) {
                     showLogin = false
                     loginFailure = null
+                    loginDialogMode = LoginDialogMode.RE_LOGIN
                 }
             },
             onSubmit = { username, password ->
-                if (!loginSubmitting) {
+                if (!loginSubmitting && !isSwitchingAccount) {
                     loginSubmitting = true
                     loginFailure = null
                     coroutineScope.launch {
                         try {
                             when (val result = accountRepository.login(username, password)) {
                                 is JmxResult.Success -> {
-                                    accountProfile = result.value
-                                    accountSessionRevision++
+                                    applyAccountChange(
+                                        newProfile = result.value,
+                                        newAvatarFileName = accountRepository.currentCustomAvatarFileName(),
+                                        newActiveKey = accountRepository.activeAccountKey(),
+                                    )
                                     showLogin = false
+                                    loginDialogMode = LoginDialogMode.RE_LOGIN
                                     pendingProtectedPage?.let(::navigateAccount)
                                     pendingProtectedPage = null
                                 }
@@ -1368,6 +1550,21 @@ internal fun JmxApp(
                         }
                     }
                 }
+            },
+        )
+
+        AccountSwitcherDialog(
+            show = showAccountSwitcher,
+            accounts = savedAccounts,
+            activeAccountKey = activeAccountKey,
+            imageHost = homeRepository.currentImageHost,
+            isSwitching = isSwitchingAccount,
+            onDismiss = { if (!isSwitchingAccount) showAccountSwitcher = false },
+            onSwitchAccount = ::handleSwitchAccount,
+            onRemoveAccount = ::handleRemoveAccount,
+            onAddAccount = {
+                showAccountSwitcher = false
+                requestAddAccount()
             },
         )
 
