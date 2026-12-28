@@ -257,7 +257,9 @@ internal fun JmxApp(
     var autoCheckIn by rememberSaveable { mutableStateOf(settingsRepository.autoCheckInEnabled()) }
     var autoApiSpeedTest by rememberSaveable { mutableStateOf(settingsRepository.autoApiSpeedTestEnabled()) }
     val startupNetworkInFlight = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
-    var startupNoticeShown by rememberSaveable { mutableStateOf(false) }
+    var lastSpeedTestRevision by remember { mutableIntStateOf(-1) }
+    var lastToastShownRevision by remember { mutableIntStateOf(-1) }
+    var lastSpeedTestDecision by remember { mutableStateOf<StartupApiDecision?>(null) }
     var accountSessionRestored by remember { mutableStateOf(false) }
     var foregroundRevision by remember { mutableIntStateOf(0) }
     var homeState by remember { mutableStateOf<HomeUiState>(HomeUiState.Loading) }
@@ -361,9 +363,20 @@ internal fun JmxApp(
     ) {
         if (!startupNetworkInFlight.compareAndSet(false, true)) return@LaunchedEffect
         try {
-            var apiDecision: StartupApiDecision? = null
-            val nowMillis = System.currentTimeMillis()
-            if (shouldRunAutoSpeedTest(autoApiSpeedTest, settingsRepository.lastAutoApiSpeedTestAtMillis(), nowMillis)) {
+            val currentRevision = foregroundRevision
+            var apiDecision: StartupApiDecision? = if (lastSpeedTestRevision == currentRevision) {
+                lastSpeedTestDecision
+            } else {
+                null
+            }
+            if (autoApiSpeedTest && lastSpeedTestRevision != currentRevision &&
+                shouldRunAutoSpeedTest(
+                    enabled = autoApiSpeedTest,
+                    lastRunAtMillis = settingsRepository.lastAutoApiSpeedTestAtMillis(),
+                    nowMillis = System.currentTimeMillis(),
+                    forceRunForAppOpen = true,
+                )
+            ) {
                 val currentApiUrl = settingsRepository.endpointSnapshot().activeApiUrl
                 val probes = try {
                     settingsRepository.probeAllApiEndpoints()
@@ -375,6 +388,8 @@ internal fun JmxApp(
                 settingsRepository.markAutoApiSpeedTestCompleted(System.currentTimeMillis())
                 val decision = decideStartupApiSwitch(currentApiUrl, probes)
                 apiDecision = decision
+                lastSpeedTestDecision = decision
+                lastSpeedTestRevision = currentRevision
                 when (decision) {
                     is StartupApiDecision.SwitchTo -> {
                         val switchResult = settingsRepository.useApiEndpoint(decision.url)
@@ -384,7 +399,8 @@ internal fun JmxApp(
                     }
                     StartupApiDecision.AllFailed -> {
                         val notice = formatStartupSummaryNotice(decision, null)
-                        if (notice != null) {
+                        if (notice != null && lastToastShownRevision != currentRevision) {
+                            lastToastShownRevision = currentRevision
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                                 Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
                             }
@@ -395,16 +411,24 @@ internal fun JmxApp(
                 }
             }
 
+            if (apiDecision is StartupApiDecision.AllFailed) return@LaunchedEffect
+            if (!accountSessionRestored) return@LaunchedEffect
+
             var checkInResult: AutoCheckInResult? = null
             val profile = accountProfile
-            if (profile != null && profile.id != null && autoCheckIn && accountSessionRestored) {
+            if (profile != null && profile.id != null && autoCheckIn) {
                 val checkInAccountId = "${profile.id}:${profile.username}"
-                if (!settingsRepository.autoCheckInCompletedToday(checkInAccountId)) {
+                if (settingsRepository.autoCheckInCompletedToday(checkInAccountId)) {
+                    checkInResult = AutoCheckInResult.ALREADY_SIGNED
+                } else {
                     val retryDelaysMillis = listOf(0L, 2_500L, 6_000L)
                     for (waitMillis in retryDelaysMillis) {
                         if (waitMillis > 0L) delay(waitMillis)
                         if (accountProfile?.id != profile.id || accountProfile?.username != profile.username) break
-                        if (settingsRepository.autoCheckInCompletedToday(checkInAccountId)) break
+                        if (settingsRepository.autoCheckInCompletedToday(checkInAccountId)) {
+                            checkInResult = AutoCheckInResult.ALREADY_SIGNED
+                            break
+                        }
                         when (val outcome = accountDataRepository.autoCheckIn(profile)) {
                             AutoCheckInResult.COMPLETED -> {
                                 if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
@@ -427,12 +451,10 @@ internal fun JmxApp(
                 }
             }
 
-            val shouldShowSummary = apiDecision != null || checkInResult == AutoCheckInResult.COMPLETED ||
-                (checkInResult == AutoCheckInResult.ALREADY_SIGNED && !startupNoticeShown)
-            if (shouldShowSummary) {
+            if (lastToastShownRevision != currentRevision) {
                 val notice = formatStartupSummaryNotice(apiDecision, checkInResult)
                 if (notice != null) {
-                    startupNoticeShown = true
+                    lastToastShownRevision = currentRevision
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                         Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
                     }
@@ -1276,6 +1298,20 @@ internal fun JmxApp(
                     onBack = {
                         readerRequest = null
                         bookshelfRevision++
+                    },
+                    onFavoriteClick = {
+                        readerRequest = null
+                        bookshelfRevision++
+                        Toast.makeText(context, "已返回详情页，点击收藏即可加入资料夹", Toast.LENGTH_SHORT).show()
+                    },
+                    onAuthorClick = { author ->
+                        readerRequest = null
+                        detailRequest = null
+                        bookshelfRevision++
+                        pendingSearchQuery = author
+                        while (routeStack.size > 1) routeStack.removeAt(routeStack.lastIndex)
+                        mainPagerState.animateToPage(0)
+                        searchExpanded = true
                     },
                 )
             }

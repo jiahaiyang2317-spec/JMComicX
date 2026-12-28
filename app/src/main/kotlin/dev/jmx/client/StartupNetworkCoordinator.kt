@@ -20,8 +20,10 @@ internal fun shouldRunAutoSpeedTest(
     enabled: Boolean,
     lastRunAtMillis: Long,
     nowMillis: Long,
+    forceRunForAppOpen: Boolean = false,
 ): Boolean {
     if (!enabled) return false
+    if (forceRunForAppOpen) return true
     if (lastRunAtMillis <= 0L) return true
     if (nowMillis < lastRunAtMillis) return true
     return (nowMillis - lastRunAtMillis) >= AUTO_SPEED_TEST_COOLDOWN_MS
@@ -86,7 +88,7 @@ internal fun formatStartupSummaryNotice(
         is StartupApiDecision.SwitchTo -> "已切换最优线路 (${apiDecision.latencyMillis}ms)"
         is StartupApiDecision.KeepCurrentOptimal -> {
             val ms = apiDecision.latencyMillis
-            if (ms != null) "当前线路最佳 (${ms}ms)" else null
+            if (ms != null) "当前线路最优 (${ms}ms)" else null
         }
         null -> null
     }
