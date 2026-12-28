@@ -98,6 +98,111 @@ internal fun accumulateScrollbarProgress(
     return if (next.isFinite()) next.coerceIn(0f, 1f) else safeCurrent
 }
 
+internal data class FastScrollTarget(
+    val pageIndex: Int,
+    val offsetPx: Int,
+)
+
+/**
+ * Maps continuous scrollbar progress [0f, 1f] to (pageIndex, offsetPx) using cached page aspect
+ * ratios (prefix sums) so dragging slides pixel-by-pixel instead of snapping page-by-page.
+ * Strictly excludes any end card outside [pageAspects].
+ */
+internal fun resolveFastScrollTarget(
+    progress: Float,
+    pageAspects: List<Float>,
+    viewportWidthPx: Int,
+    viewportHeightPx: Int = 0,
+    fallbackAspect: Float = 1.42f,
+): FastScrollTarget {
+    val count = pageAspects.size
+    if (count == 0 || !progress.isFinite()) return FastScrollTarget(0, 0)
+    if (count == 1) return FastScrollTarget(0, 0)
+
+    val safeFallback = if (fallbackAspect.isFinite() && fallbackAspect > 0f) fallbackAspect else 1.42f
+    val clampedProgress = progress.coerceIn(0f, 1f)
+    val usePixels = viewportWidthPx > 0
+    val scale = if (usePixels) viewportWidthPx.toDouble() else 1.0
+
+    val heights = DoubleArray(count)
+    var totalHeight = 0.0
+    for (i in 0 until count) {
+        val raw = pageAspects[i]
+        val aspect = if (raw.isFinite() && raw > 0f) raw.toDouble() else safeFallback.toDouble()
+        val h = (aspect * scale).coerceAtLeast(1.0)
+        heights[i] = h
+        totalHeight += h
+    }
+    if (!totalHeight.isFinite() || totalHeight <= 0.0) return FastScrollTarget(0, 0)
+
+    val lastHeight = heights[count - 1]
+    val maxScrollable = if (usePixels && viewportHeightPx > 0) {
+        (totalHeight - viewportHeightPx.toDouble()).coerceAtLeast(0.0)
+    } else {
+        (totalHeight - lastHeight).coerceAtLeast(0.0)
+    }
+    if (!maxScrollable.isFinite() || maxScrollable <= 0.0) return FastScrollTarget(0, 0)
+
+    val targetY = clampedProgress.toDouble() * maxScrollable
+    var cumulative = 0.0
+    for (i in 0 until count) {
+        val h = heights[i]
+        val next = cumulative + h
+        if (targetY < next || i == count - 1) {
+            val localOffset = (targetY - cumulative).coerceIn(0.0, h)
+            val offsetPx = if (usePixels) {
+                val maxOffset = (h.roundToInt() - 1).coerceAtLeast(0)
+                if (localOffset.isFinite()) localOffset.roundToInt().coerceIn(0, maxOffset) else 0
+            } else {
+                0
+            }
+            return FastScrollTarget(pageIndex = i, offsetPx = offsetPx)
+        }
+        cumulative = next
+    }
+    return FastScrollTarget(pageIndex = count - 1, offsetPx = 0)
+}
+
+internal fun computeContinuousScrollProgress(
+    firstVisibleIndex: Int,
+    firstVisibleScrollOffsetPx: Int,
+    pageAspects: List<Float>,
+    viewportWidthPx: Int,
+    viewportHeightPx: Int = 0,
+    fallbackAspect: Float = 1.42f,
+): Float {
+    val count = pageAspects.size
+    if (count <= 1) return 0f
+    val clampedIndex = firstVisibleIndex.coerceIn(0, count - 1)
+    if (viewportWidthPx <= 0) {
+        return (clampedIndex.toFloat() / (count - 1).toFloat()).coerceIn(0f, 1f)
+    }
+    val safeFallback = if (fallbackAspect.isFinite() && fallbackAspect > 0f) fallbackAspect else 1.42f
+    val scale = viewportWidthPx.toDouble()
+    var totalHeight = 0.0
+    var offsetBefore = 0.0
+    var lastHeight = 1.0
+    for (i in 0 until count) {
+        val raw = pageAspects[i]
+        val aspect = if (raw.isFinite() && raw > 0f) raw.toDouble() else safeFallback.toDouble()
+        val h = (aspect * scale).coerceAtLeast(1.0)
+        if (i < clampedIndex) offsetBefore += h
+        if (i == count - 1) lastHeight = h
+        totalHeight += h
+    }
+    if (!totalHeight.isFinite() || totalHeight <= 0.0) return 0f
+    val maxScrollable = if (viewportHeightPx > 0) {
+        (totalHeight - viewportHeightPx.toDouble()).coerceAtLeast(0.0)
+    } else {
+        (totalHeight - lastHeight).coerceAtLeast(0.0)
+    }
+    if (!maxScrollable.isFinite() || maxScrollable <= 0.0) return 0f
+    val currentY = (offsetBefore + firstVisibleScrollOffsetPx.coerceAtLeast(0).toDouble())
+        .coerceIn(0.0, maxScrollable)
+    val result = (currentY / maxScrollable).toFloat()
+    return if (result.isFinite()) result.coerceIn(0f, 1f) else 0f
+}
+
 internal fun fastScrollTargetPage(progress: Float, pageCount: Int): Int {
     if (pageCount <= 1 || !progress.isFinite()) return 0
     return (progress.coerceIn(0f, 1f) * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1)
@@ -126,6 +231,7 @@ internal fun ReaderFastScrollbar(
     onDraggingChanged: (Boolean) -> Unit,
     onTargetProgressChanged: (Float, Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    listProgressOverride: Float? = null,
 ) {
     if (pageCount <= 1) return
 
@@ -157,11 +263,12 @@ internal fun ReaderFastScrollbar(
         }
     }
 
-    val listProgress = if (pageCount > 1) {
-        (currentPageIndex.coerceIn(0, pageCount - 1).toFloat() / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
+    val listProgress = listProgressOverride?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+        ?: if (pageCount > 1) {
+            (currentPageIndex.coerceIn(0, pageCount - 1).toFloat() / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
     val effectiveProgress = if (isDragging) dragProgress else listProgress
     val thumbAlpha by animateFloatAsState(
         targetValue = if (isVisible || isDragging) 0.94f else 0f,

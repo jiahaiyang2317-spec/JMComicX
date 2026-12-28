@@ -58,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -602,24 +603,29 @@ private fun ComicReaderContent(
     }
 
     // Single coroutine consumer for dual-axis fast scrollbar (prevents 120Hz coroutine storms).
-    LaunchedEffect(fastScrollRevision, fastScrollDragging, pages) {
+    LaunchedEffect(fastScrollRevision, fastScrollDragging, pages, viewportWidthPx) {
         val targetProgress = fastScrollTargetProgress ?: return@LaunchedEffect
         if (!fastScrollDragging || pages.isEmpty()) return@LaunchedEffect
-        val targetPage = fastScrollTargetPage(targetProgress, pages.size)
-        if (fastScrollFineMode) {
-            val visibleItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetPage }
+        val pageAspects = List(pages.size) { index -> geometry.aspectOf(index) }
+        val target = resolveFastScrollTarget(
+            progress = targetProgress,
+            pageAspects = pageAspects,
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = listState.layoutInfo.viewportSize.height,
+            fallbackAspect = READER_DEFAULT_PAGE_ASPECT,
+        )
+        val safeOffsetPx = if (fastScrollFineMode) {
+            val visibleItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target.pageIndex }
             if (visibleItem != null && visibleItem.size > 0) {
-                val exactPosition = targetProgress * (pages.size - 1).coerceAtLeast(1)
-                val fraction = (exactPosition - targetPage).coerceIn(0f, 1f)
-                val offsetPx = (fraction * visibleItem.size).roundToInt()
-                    .coerceIn(0, (visibleItem.size - 1).coerceAtLeast(0))
-                currentPageIndex = targetPage
-                listState.scrollToItem(targetPage, offsetPx)
-                return@LaunchedEffect
+                target.offsetPx.coerceIn(0, (visibleItem.size - 1).coerceAtLeast(0))
+            } else {
+                target.offsetPx
             }
+        } else {
+            target.offsetPx
         }
-        currentPageIndex = targetPage
-        listState.scrollToItem(targetPage, 0)
+        currentPageIndex = target.pageIndex
+        listState.scrollToItem(target.pageIndex, safeOffsetPx)
     }
 
     // 翻页速度与方向。用页码差而不是滚动像素：预取的单位本来就是页，
@@ -1043,11 +1049,24 @@ private fun ComicReaderContent(
             }
 
             if (pages.size > 1 && !controlsVisible && !showCatalog && !showSettings && !showThumbnailSheet) {
+                val continuousListProgress by remember(listState, pages, viewportWidthPx) {
+                    derivedStateOf {
+                        computeContinuousScrollProgress(
+                            firstVisibleIndex = listState.firstVisibleItemIndex,
+                            firstVisibleScrollOffsetPx = listState.firstVisibleItemScrollOffset,
+                            pageAspects = List(pages.size) { index -> geometry.aspectOf(index) },
+                            viewportWidthPx = viewportWidthPx,
+                            viewportHeightPx = listState.layoutInfo.viewportSize.height,
+                            fallbackAspect = READER_DEFAULT_PAGE_ASPECT,
+                        )
+                    }
+                }
                 ReaderFastScrollbar(
                     pageCount = pages.size,
                     currentPageIndex = currentPageIndex,
                     isListScrolling = listState.isScrollInProgress,
                     edge = settings.fastScrollEdge,
+                    listProgressOverride = continuousListProgress,
                     onDraggingChanged = { dragging ->
                         fastScrollDragging = dragging
                         if (!dragging) {
