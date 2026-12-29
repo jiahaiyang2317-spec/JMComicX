@@ -59,6 +59,7 @@ internal fun DailyCheckScreen(
     profile: AccountProfile,
     repository: AccountDataRepository,
     onRequireLogin: () -> Unit,
+    onCheckInConfirmed: (AccountProfile) -> Unit = {},
 ) {
     var state by remember(profile.id) { mutableStateOf<DailyUiState>(DailyUiState.Loading) }
     var retryKey by remember(profile.id) { mutableIntStateOf(0) }
@@ -197,6 +198,7 @@ internal fun DailyCheckScreen(
                                             try {
                                                 when (val result = repository.checkIn(profile, current.info.dailyId)) {
                                                     is JmxResult.Success -> {
+                                                        onCheckInConfirmed(profile)
                                                         actionMessage = result.value.message ?: "签到成功"
                                                         reload()
                                                     }

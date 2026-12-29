@@ -14,6 +14,8 @@
 -keep class dev.jmx.client.MultiAccountEnvelope { <fields>; }
 -keep class dev.jmx.client.FollowedArtist { <fields>; }
 -keep class dev.jmx.client.FollowedArtistEnvelope { <fields>; }
+-keep class dev.jmx.client.AccountTaskProgress { <fields>; }
+-keep class dev.jmx.client.TaskCenterEnvelope { <fields>; }
 
 -keepattributes Signature,*Annotation*
 

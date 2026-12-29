@@ -87,6 +87,7 @@ import top.yukonga.miuix.kmp.icon.extended.Download
 import top.yukonga.miuix.kmp.icon.extended.Edit
 import top.yukonga.miuix.kmp.icon.extended.Favorites
 import top.yukonga.miuix.kmp.icon.extended.Info
+import top.yukonga.miuix.kmp.icon.extended.Notes
 import top.yukonga.miuix.kmp.icon.extended.Recent
 import top.yukonga.miuix.kmp.icon.extended.Show
 import top.yukonga.miuix.kmp.icon.extended.Tasks
@@ -104,7 +105,11 @@ internal enum class LoginDialogMode {
     ADD_ACCOUNT,
 }
 
-internal fun openExternalUrlSafely(context: Context, url: String) {
+internal fun openExternalUrlSafely(
+    context: Context,
+    url: String,
+    clipLabel: String = "JMComicX 注册链接",
+) {
     val activity = context.findActivity()
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
         if (activity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -115,7 +120,7 @@ internal fun openExternalUrlSafely(context: Context, url: String) {
     }.onFailure {
         val copied = runCatching {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            clipboard?.setPrimaryClip(ClipData.newPlainText("JMComicX 注册链接", url))
+            clipboard?.setPrimaryClip(ClipData.newPlainText(clipLabel, url))
             true
         }.getOrDefault(false)
         val message = if (copied) {
@@ -144,6 +149,7 @@ internal fun AccountScreen(
     customAvatarFileName: String? = null,
     onCustomAvatarChanged: (String?) -> Unit = {},
     onCommentsHistory: () -> Unit = {},
+    onTaskCenter: () -> Unit = {},
     accountKey: String? = null,
     savedAccounts: List<StoredAccountSnapshot> = emptyList(),
     isSwitchingAccount: Boolean = false,
@@ -440,6 +446,12 @@ internal fun AccountScreen(
                         title = "每日签到",
                         startAction = { AccountPreferenceIcon(MiuixIcons.Tasks, "每日签到") },
                         onClick = onDaily,
+                    )
+                    ArrowPreference(
+                        title = "任务中心",
+                        summary = "经验与金币任务追踪",
+                        startAction = { AccountPreferenceIcon(MiuixIcons.Notes, "任务中心") },
+                        onClick = onTaskCenter,
                     )
                 }
             }
