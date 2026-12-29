@@ -26,6 +26,7 @@ class AppUpdateLogicTest {
         assertFalse(isVersionNewer("2.9.6.1", "2.9.6.1"))
         assertFalse(isVersionNewer("2.9.6", "2.9.6.1"))
         assertFalse(isVersionNewer("2.9.6.0", "2.9.6"))
+        assertTrue(isVersionNewer("2.9.8", "2.9.7.0"))
     }
 
     @Test
