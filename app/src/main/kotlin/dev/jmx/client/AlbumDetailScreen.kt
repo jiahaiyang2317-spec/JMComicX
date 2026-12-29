@@ -75,6 +75,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -174,6 +176,7 @@ internal fun AlbumDetailTransitionHost(
     blockedTags: Set<String> = emptySet(),
     onAddBlockedTag: (String) -> Boolean = { false },
     accountUserId: String? = null,
+    taskAccountKey: String? = null,
 ) {
     val transitionProgress = remember(request.album.id) { Animatable(0f) }
     val coroutineScope = rememberCoroutineScope()
@@ -271,6 +274,7 @@ internal fun AlbumDetailTransitionHost(
             blockedTags = blockedTags,
             onAddBlockedTag = onAddBlockedTag,
             accountUserId = accountUserId,
+            taskAccountKey = taskAccountKey,
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2f)
@@ -340,6 +344,7 @@ private fun AlbumDetailScreen(
     blockedTags: Set<String> = emptySet(),
     onAddBlockedTag: (String) -> Boolean = { false },
     accountUserId: String? = null,
+    taskAccountKey: String? = null,
     modifier: Modifier = Modifier,
 ) {
     var state by remember(album.id) { mutableStateOf<AlbumDetailUiState>(AlbumDetailUiState.Loading) }
@@ -377,6 +382,7 @@ private fun AlbumDetailScreen(
     val comicStateStore = remember(applicationContext) { ReaderComicStateStore(applicationContext) }
     val commentSafeguardStore = remember(applicationContext) { CommentSafeguardStore(applicationContext) }
     val commentDraftStore = remember(applicationContext) { CommentDraftStore(applicationContext) }
+    val taskCenterStore = remember(applicationContext) { TaskCenterStore.get(applicationContext) }
     val followedArtistRepo = remember(applicationContext) { FollowedArtistRepository.get(applicationContext) }
     val followedArtists by followedArtistRepo.artists.collectAsState()
     val followedArtistKeys = remember(followedArtists) { followedArtists.map { it.artistKey }.toSet() }
@@ -437,6 +443,11 @@ private fun AlbumDetailScreen(
 
     // Recompute remaining seconds from real wall-clock deadline (zero drift across backgrounding).
     LaunchedEffect(commentCooldownUntilMs, commentCooldownMaxMs) {
+        if (commentCooldownUntilMs <= 0L) {
+            commentCooldownSeconds = 0
+            commentCooldownIsMeltdown = false
+            return@LaunchedEffect
+        }
         while (true) {
             val remaining = computeRemainingCooldownSeconds(
                 cooldownUntilEpochMs = commentCooldownUntilMs,
@@ -448,7 +459,7 @@ private fun AlbumDetailScreen(
                 commentCooldownIsMeltdown = false
                 break
             }
-            delay(500L)
+            delay(1_000L)
         }
     }
 
@@ -557,6 +568,11 @@ private fun AlbumDetailScreen(
                                 ),
                             )
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                            taskAccountKey?.takeIf(String::isNotBlank)?.let { key ->
+                                coroutineScope.launch {
+                                    taskCenterStore.recordAlbumLiked(key, album.id)
+                                }
+                            }
                         }
                     }
                 }
@@ -687,6 +703,24 @@ private fun AlbumDetailScreen(
             onRequireLogin()
             return
         }
+        val liveRemaining = computeRemainingCooldownSeconds(
+            cooldownUntilEpochMs = commentCooldownUntilMs,
+            maxDurationMs = commentCooldownMaxMs,
+            nowMillis = System.currentTimeMillis(),
+        )
+        if (liveRemaining > 0) {
+            commentCooldownSeconds = liveRemaining
+            val isMeltdown = commentCooldownIsMeltdown || commentCooldownMaxMs >= COMMENT_CIRCUIT_BREAKER_MS
+            val notice = if (isMeltdown) {
+                "账号保号熔断中，请 ${formatCommentCountdown(liveRemaining)} 后再试"
+            } else {
+                "发言冷却中，请 ${formatCommentCountdown(liveRemaining)} 后再试"
+            }
+            coroutineScope.launch(Dispatchers.Main) {
+                Toast.makeText(applicationContext, notice, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         commentInlineHint = null
         replyCommentId = comment?.id?.takeIf(String::isNotBlank)
         replyCommentUsername = comment?.username?.takeIf(String::isNotBlank)
@@ -787,6 +821,9 @@ private fun AlbumDetailScreen(
                 commentCooldownIsMeltdown = meltdown && rem > 0
                 commentDraftText = ""
                 commentDraftStore.remove(submitDraftKey)
+                taskAccountKey?.takeIf(String::isNotBlank)?.let { key ->
+                    taskCenterStore.recordCommentPosted(key, isReply = wasReply)
+                }
             }
 
             suspend fun applyWarningCooldown(rawMessage: String) {
@@ -835,11 +872,13 @@ private fun AlbumDetailScreen(
                     replyCommentId = null
                     replyCommentUsername = null
                     commentInlineHint = null
-                    Toast.makeText(
-                        applicationContext,
-                        if (wasReply) "回复已发表" else "评论已发表",
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            applicationContext,
+                            if (wasReply) "回复已发表" else "评论已发表",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                 } else if (isCommentHighRiskWarning(rawHint)) {
                     applyWarningCooldown(rawHint)
                 } else {
@@ -887,11 +926,13 @@ private fun AlbumDetailScreen(
                             replyCommentId = null
                             replyCommentUsername = null
                             commentInlineHint = null
-                            Toast.makeText(
-                                applicationContext,
-                                if (wasReply) "回复已发表" else "评论已发表",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    applicationContext,
+                                    if (wasReply) "回复已发表" else "评论已发表",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
                             val current = state as? AlbumDetailUiState.Content
                             if (current != null) {
                                 state = current.copy(
@@ -962,33 +1003,62 @@ private fun AlbumDetailScreen(
         },
         floatingActionButton = {
             if (selectedTab == DETAIL_COMMENTS_TAB) {
-                FloatingActionButton(
-                    onClick = { openCommentComposer() },
-                    minWidth = 112.dp,
-                    minHeight = 48.dp,
-                    shape = CircleShape,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                if (commentCooldownSeconds > 0) {
+                    Surface(
+                        onClick = { openCommentComposer() },
+                        enabled = false,
+                        shape = CircleShape,
+                        color = MiuixTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics { disabled() },
                     ) {
-                        Icon(
-                            imageVector = MiuixIcons.Send,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MiuixTheme.colorScheme.onPrimary,
-                        )
-                        Text(
-                            text = if (commentCooldownSeconds > 0) {
-                                formatCommentEntryLabel(commentCooldownSeconds, commentCooldownIsMeltdown)
-                            } else {
-                                "发表"
-                            },
-                            style = MiuixTheme.textStyles.button,
-                            color = MiuixTheme.colorScheme.onPrimary,
-                            maxLines = 1,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Send,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                            Text(
+                                text = formatCommentEntryLabel(commentCooldownSeconds, commentCooldownIsMeltdown),
+                                style = MiuixTheme.textStyles.button,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                } else {
+                    FloatingActionButton(
+                        onClick = { openCommentComposer() },
+                        minWidth = 112.dp,
+                        minHeight = 48.dp,
+                        shape = CircleShape,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Send,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MiuixTheme.colorScheme.onPrimary,
+                            )
+                            Text(
+                                text = "发表",
+                                style = MiuixTheme.textStyles.button,
+                                color = MiuixTheme.colorScheme.onPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -2487,6 +2557,7 @@ private fun CommentCard(
         targetValue = if (repliesExpanded) 180f else 0f,
         label = "CommentReplyArrow",
     )
+    val replyEnabled = commentCooldownSeconds <= 0
     Card(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = 8.dp,
@@ -2499,7 +2570,7 @@ private fun CommentCard(
         ) {
             Text(
                 text = comment.username?.takeIf { it.isNotBlank() } ?: "匿名用户",
-                modifier = Modifier.clickable { onReply(comment) },
+                modifier = Modifier.clickable(enabled = replyEnabled) { onReply(comment) },
                 style = MiuixTheme.textStyles.body2,
                 fontWeight = FontWeight.SemiBold,
                 color = MiuixTheme.colorScheme.onSurface,
@@ -2521,20 +2592,24 @@ private fun CommentCard(
                     } else {
                         "回复"
                     },
-                    modifier = Modifier.clickable { onReply(comment) },
+                    modifier = Modifier
+                        .then(if (!replyEnabled) Modifier.semantics { disabled() } else Modifier)
+                        .clickable(enabled = replyEnabled) { onReply(comment) },
                     style = MiuixTheme.textStyles.footnote2,
                     color = if (commentCooldownSeconds > 0) {
                         MiuixTheme.colorScheme.onSurfaceVariantSummary
                     } else {
                         MiuixTheme.colorScheme.primary
                     },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = comment.content?.decodeHtml()?.trim().orEmpty().ifBlank { "评论内容为空" },
-            modifier = Modifier.clickable { onReply(comment) },
+            modifier = Modifier.clickable(enabled = replyEnabled) { onReply(comment) },
             style = MiuixTheme.textStyles.body2,
             color = MiuixTheme.colorScheme.onSurface,
         )
@@ -2567,7 +2642,11 @@ private fun CommentCard(
                 enter = expandVertically(animationSpec = tween(260)) + fadeIn(tween(180)),
                 exit = shrinkVertically(animationSpec = tween(210)) + fadeOut(tween(120)),
             ) {
-                CommentReplies(replies = comment.replies, onReply = onReply)
+                CommentReplies(
+                    replies = comment.replies,
+                    replyEnabled = replyEnabled,
+                    onReply = onReply,
+                )
             }
         }
     }
@@ -2576,6 +2655,7 @@ private fun CommentCard(
 @Composable
 private fun CommentReplies(
     replies: List<CommentItem>,
+    replyEnabled: Boolean = true,
     onReply: (CommentItem) -> Unit,
 ) {
     val railColor = MiuixTheme.colorScheme.primaryContainer
@@ -2596,7 +2676,7 @@ private fun CommentReplies(
     ) {
         replies.forEach { reply ->
             Column(
-                modifier = Modifier.clickable { onReply(reply) },
+                modifier = Modifier.clickable(enabled = replyEnabled) { onReply(reply) },
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(

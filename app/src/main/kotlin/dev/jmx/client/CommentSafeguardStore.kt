@@ -12,14 +12,15 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-internal const val COMMENT_GLOBAL_COOLDOWN_MS = 50L * 60_000L
-internal const val COMMENT_CIRCUIT_BREAKER_MS = 150L * 60_000L
+internal const val COMMENT_GLOBAL_COOLDOWN_MS = 24L * 60L * 60_000L
+internal const val COMMENT_CIRCUIT_BREAKER_MS = 48L * 60L * 60_000L
+internal const val LEGACY_COMMENT_CIRCUIT_BREAKER_SEC = 9000L
 internal const val COMMENT_DUPLICATE_WINDOW_MS = 24L * 60L * 60L * 1000L
 internal const val COMMENT_DUPLICATE_RECENT_COUNT = 10
 internal const val COMMENT_HISTORY_MAX_ENTRIES = 500
 internal const val COMMENT_DRAFT_MAX_ENTRIES = 50
 
-internal const val COMMENT_MEME_MELTDOWN = "触发官方红温警告，已开启一坤时（2.5 小时）保号熔断，草稿已保留"
+internal const val COMMENT_MEME_MELTDOWN = "触发官方红温警告，已开启 48 小时保号熔断，草稿已保留"
 internal const val COMMENT_MEME_DUPLICATE = "这句刚发过，何意味？换一句再发吧"
 internal const val SEARCH_EMPTY_MEME = "搜了个寂寞，这关键词何意味？"
 internal const val NETWORK_RETRY_MEME = "网络红温了，点击重试"
@@ -62,6 +63,8 @@ internal data class AccountCommentState(
     val isMeltdown: Boolean? = null,
     @SerializedName("cooldown_max_sec")
     val cooldownMaxSec: Long? = null,
+    @SerializedName("last_success_at_ms")
+    val lastSuccessAtMs: Long? = null,
 )
 
 @Keep
@@ -95,7 +98,11 @@ internal data class CommentCooldownSnapshot(
 
 internal fun isMeltdownState(state: AccountCommentState): Boolean {
     if (state.isMeltdown == true) return true
-    if ((state.cooldownMaxSec ?: 0L) >= COMMENT_CIRCUIT_BREAKER_MS / 1000L) return true
+    if (state.isMeltdown == false) return false
+    val maxSec = state.cooldownMaxSec ?: 0L
+    // Legacy v2.9.7.0 active meltdown snapshots persisted cooldown_max_sec=9000 before v2.9.8 raised it to 48h.
+    if (maxSec == LEGACY_COMMENT_CIRCUIT_BREAKER_SEC) return true
+    if (maxSec >= COMMENT_CIRCUIT_BREAKER_MS / 1000L) return true
     return state.cooldownMaxDurationMs >= COMMENT_CIRCUIT_BREAKER_MS
 }
 
@@ -141,27 +148,21 @@ internal fun computeRemainingCooldownSeconds(
 
 internal fun formatCommentCountdown(seconds: Int): String {
     val safe = seconds.coerceAtLeast(0)
-    return when {
-        safe >= 3600 -> {
-            val h = safe / 3600
-            val m = (safe % 3600) / 60
-            val s = safe % 60
-            String.format(Locale.US, "%d:%02d:%02d", h, m, s)
-        }
-        safe >= 60 -> {
-            val m = safe / 60
-            val s = safe % 60
-            String.format(Locale.US, "%02d:%02d", m, s)
-        }
-        else -> "${safe}s"
-    }
+    val h = safe / 3600
+    val m = (safe % 3600) / 60
+    val s = safe % 60
+    return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
 }
 
 internal fun formatCommentButtonLabel(seconds: Int): String =
     "稍候 ${formatCommentCountdown(seconds)}"
 
 internal fun formatCommentEntryLabel(seconds: Int, isMeltdown: Boolean): String =
-    if (isMeltdown) "熔断 ${formatCommentCountdown(seconds)}" else "冷却 ${formatCommentCountdown(seconds)}"
+    if (isMeltdown) {
+        "保号熔断 · ${formatCommentCountdown(seconds)}"
+    } else {
+        "发表评论 · ${formatCommentCountdown(seconds)}"
+    }
 
 internal fun mergeCommentCooldown(
     currentUntilMs: Long,
@@ -258,6 +259,14 @@ internal fun upsertCommentDraft(
         .take(maxEntries.coerceAtLeast(1))
 }
 
+/** Deleting history NEVER resets cooldownUntilEpochMs, isMeltdown, cooldownMaxDurationMs, or lastSuccessAtMs. */
+internal fun deleteCommentHistoryEntryPreservingCooldown(
+    state: AccountCommentState,
+    entryId: String,
+): AccountCommentState = state.copy(
+    history = state.history.filterNot { it.id == entryId },
+)
+
 internal class CommentSafeguardStore(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(
         COMMENT_SAFEGUARD_PREFS,
@@ -343,6 +352,7 @@ internal class CommentSafeguardStore(context: Context) {
                 cooldownMaxDurationMs = nextMax,
                 isMeltdown = nextMeltdown,
                 cooldownMaxSec = nextMax / 1000L,
+                lastSuccessAtMs = nowMillis,
                 history = pruneCommentHistory(listOf(entry) + previous.history),
             )
             writeEnvelopeInternal(
@@ -396,10 +406,7 @@ internal class CommentSafeguardStore(context: Context) {
             val envelope = readEnvelopeInternal()
             val previous = envelope.accounts.firstOrNull { it.userId == normalizedUser }
                 ?: return@withContext AccountCommentState(userId = normalizedUser)
-            // Deleting history NEVER resets cooldownUntilEpochMs, isMeltdown, or cooldownMaxDurationMs.
-            val updated = previous.copy(
-                history = previous.history.filterNot { it.id == entryId },
-            )
+            val updated = deleteCommentHistoryEntryPreservingCooldown(previous, entryId)
             writeEnvelopeInternal(
                 CommentSafeguardEnvelope(
                     accounts = envelope.accounts.filterNot { it.userId == normalizedUser } + updated,

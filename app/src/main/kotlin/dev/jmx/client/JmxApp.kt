@@ -173,6 +173,9 @@ internal fun JmxApp(
     val followedArtistRepository = remember(applicationContext) {
         FollowedArtistRepository.get(applicationContext)
     }
+    val taskCenterStore = remember(applicationContext) {
+        TaskCenterStore.get(applicationContext)
+    }
     val followedArtists by followedArtistRepository.artists.collectAsState()
     val followedUpdateCount = remember(followedArtists) {
         followedArtists.count { it.hasNewUpdate }
@@ -606,6 +609,7 @@ internal fun JmxApp(
                 AutoCheckInResult.COMPLETED -> {
                     if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
                         settingsRepository.markAutoCheckInCompleted(checkInAccountId)
+                        taskCenterStore.recordDailyLogin(stableAccountKey(profile))
                         formatAutoCheckInSuccessNotice(outcome)?.let { notice ->
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                                 Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
@@ -617,6 +621,7 @@ internal fun JmxApp(
                 AutoCheckInResult.ALREADY_SIGNED -> {
                     if (accountProfile?.id == profile.id && accountProfile?.username == profile.username) {
                         settingsRepository.markAutoCheckInCompleted(checkInAccountId)
+                        taskCenterStore.recordDailyLogin(stableAccountKey(profile))
                     }
                     break
                 }
@@ -1036,6 +1041,7 @@ internal fun JmxApp(
                                             onHistory = { openProtectedAccountPage(JmxRoute.HISTORY) },
                                             onCommentsHistory = { openProtectedAccountPage(JmxRoute.COMMENTS_HISTORY) },
                                             onDaily = { openProtectedAccountPage(JmxRoute.DAILY) },
+                                            onTaskCenter = { openProtectedAccountPage(JmxRoute.TASK_CENTER) },
                                             onAbout = { navigateAccount(JmxRoute.ABOUT) },
                                             onDownloads = { navigateAccount(JmxRoute.DOWNLOADS) },
                                             // 只数收藏里的更新：仅在书架、没被收藏的漫画不该让收藏冒红点。
@@ -1231,6 +1237,11 @@ internal fun JmxApp(
                                             pendingProtectedPage = route
                                             requestLogin()
                                         },
+                                        onCheckInConfirmed = { signedProfile ->
+                                            coroutineScope.launch {
+                                                taskCenterStore.recordDailyLogin(stableAccountKey(signedProfile))
+                                            }
+                                        },
                                     )
                                 } ?: AccountScreen(
                                     innerPadding = innerPadding,
@@ -1244,6 +1255,7 @@ internal fun JmxApp(
                                     onHistory = { openProtectedAccountPage(JmxRoute.HISTORY) },
                                     onCommentsHistory = { openProtectedAccountPage(JmxRoute.COMMENTS_HISTORY) },
                                     onDaily = { openProtectedAccountPage(JmxRoute.DAILY) },
+                                    onTaskCenter = { openProtectedAccountPage(JmxRoute.TASK_CENTER) },
                                     onAbout = { navigateAccount(JmxRoute.ABOUT) },
                                     onDownloads = { navigateAccount(JmxRoute.DOWNLOADS) },
                                     customAvatarFileName = customAvatarFileName,
@@ -1255,6 +1267,15 @@ internal fun JmxApp(
                                     savedAccounts = savedAccounts,
                                     isSwitchingAccount = isSwitchingAccount,
                                     onOpenAccountSwitcher = { showAccountSwitcher = true },
+                                )
+                                JmxRoute.TASK_CENTER -> TaskCenterScreen(
+                                    innerPadding = innerPadding,
+                                    profile = accountProfile,
+                                    store = taskCenterStore,
+                                    onRequireLogin = {
+                                        pendingProtectedPage = route
+                                        requestLogin()
+                                    },
                                 )
                                 JmxRoute.FOLLOWED_ARTISTS -> FollowedArtistsScreen(
                                     innerPadding = innerPadding,
@@ -1473,6 +1494,7 @@ internal fun JmxApp(
                         added
                     },
                     accountUserId = accountProfile?.id?.toString(),
+                    taskAccountKey = accountProfile?.let(::stableAccountKey),
                 )
             }
         }
